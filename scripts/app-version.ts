@@ -27,6 +27,17 @@ export function withVersion(cargoToml: string, version: string): string {
   return cargoToml.replace(table[0], () => changed);
 }
 
+/** The commit `version` was released from, if it was. */
+export function releasedFrom(version: string): string | undefined {
+  const ref = `refs/tags/${appTag(version)}`;
+  return read("git", "ls-remote", "--tags", "origin", ref).split("\t")[0] || undefined;
+}
+
+/** What to say of a change that carries a version already released. */
+export function needsABump(version: string): string {
+  return `${appTag(version)} is released. Run \`pnpm bump\`, so this change can be released once merged.`;
+}
+
 function fail(message: string): never {
   console.error(`✗ ${message}`);
   process.exit(1);
@@ -51,16 +62,11 @@ if (import.meta.main) {
     execFileSync("cargo", ["update", "--workspace", "--offline"], { stdio: "inherit" });
     console.log(`✓ ${version} → ${next}`);
   } else if (command === "check") {
-    const tag = appTag(version);
-    const released = read("git", "ls-remote", "--tags", "origin", `refs/tags/${tag}`).split(
-      "\t",
-    )[0];
+    const released = releasedFrom(version);
     // The released commit itself is where the next change starts from.
     const isTheRelease =
       released === read("git", "rev-parse", "HEAD") && !read("git", "status", "--porcelain");
-    if (released && !isTheRelease) {
-      fail(`${tag} is released. Run \`pnpm bump\`, so this change can be released once merged.`);
-    }
+    if (released && !isTheRelease) fail(needsABump(version));
     console.log(`✓ ${version} is ${released ? "this release" : "not released yet"}`);
   } else {
     fail("usage: node scripts/app-version.ts bump [<version>] | check");

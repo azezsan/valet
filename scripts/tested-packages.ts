@@ -15,7 +15,7 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync, rmSync } from "node:fs";
 import process from "node:process";
-import { assetsFolder, latestAppRelease, readPacked } from "./app-package.ts";
+import { assetsFolder, publishedBefore, readPacked } from "./app-package.ts";
 import type { Packed } from "./app-package.ts";
 
 const CI_WORKFLOW = ".github/workflows/ci.yml";
@@ -84,7 +84,8 @@ function fetch(tree: string): boolean {
   const assets = assetsFolder();
   rmSync(assets, { recursive: true, force: true });
   read("gh", "run", "download", String(run.id), "--name", packagesName(tree), "--dir", assets);
-  const reason = outdated(readPacked(assets), latestAppRelease());
+  const packed = readPacked(assets);
+  const reason = outdated(packed, publishedBefore(packed.version));
   if (reason) {
     console.log(`the packages of run ${run.id} cannot be used: ${reason}`);
     return false;

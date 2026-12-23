@@ -195,10 +195,26 @@ function read(command: string, ...args: string[]): string {
   return execFileSync(command, args, { encoding: "utf8" }).trim();
 }
 
-/** The tag of the new app's highest published release, if it has one. */
-export function latestAppRelease(): string | undefined {
-  const list = ["release", "list", "--limit", "200", "--json", "tagName", "--jq", ".[].tagName"];
-  return latestAppTag(read("gh", ...list).split("\n"));
+/** A release, as GitHub's API describes it. */
+export type Release = { tag_name: string; draft: boolean; assets: { name: string }[] };
+
+/**
+ * The release a package of `version` updates copies from: the new app's
+ * highest one below it. One whose packages were deleted, which is how a bad
+ * release is withdrawn, is passed over.
+ */
+export function previousRelease(releases: Release[], version: string): string | undefined {
+  const tags = releases
+    .filter((r) => !r.draft && r.assets.some(({ name }) => name.endsWith("-full.nupkg")))
+    .filter((r) => r.assets.some(({ name }) => name === RELEASE_FEED))
+    .map((r) => r.tag_name);
+  return latestAppTag(tags, version);
+}
+
+/** The same, of what is on GitHub now. */
+export function publishedBefore(version: string): string | undefined {
+  const releases = read("gh", "api", "repos/{owner}/{repo}/releases?per_page=100");
+  return previousRelease(JSON.parse(releases) as Release[], version);
 }
 
 /** Puts the full package of the release `tag` into `previous`. */
@@ -254,7 +270,7 @@ if (import.meta.main) {
     console.log(`staged ${staged.length} files`);
     mkdirSync(previous, { recursive: true });
     mkdirSync(releases, { recursive: true });
-    const previousTag = args.includes("--no-previous") ? undefined : latestAppRelease();
+    const previousTag = args.includes("--no-previous") ? undefined : publishedBefore(version);
     if (previousTag) downloadPrevious(previousTag, previous);
     else console.log("no earlier release to pack against: no small update package is made");
     for (const name of readdirSync(previous))

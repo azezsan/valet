@@ -26,17 +26,27 @@ export function checkAppReleaseTag(tag: string, cargoToml: string): TagCheck {
   return { ok: true, version };
 }
 
-/** The tag of the new app's highest released version among `tags`, if it has one. */
-export function latestAppTag(tags: string[]): string | undefined {
-  const released = tags.flatMap((tag) => {
-    const parts = /^app-v(\d+)\.(\d+)\.(\d+)$/.exec(tag)?.slice(1).map(Number);
-    return parts ? [{ tag, parts }] : [];
-  });
-  released.sort((a, b) => {
-    const differs = a.parts.findIndex((part, i) => part !== b.parts[i]);
-    return differs < 0 ? 0 : (b.parts[differs] ?? 0) - (a.parts[differs] ?? 0);
-  });
-  return released[0]?.tag;
+/**
+ * The tag of the new app's highest version among `tags`, if it has one; with
+ * `below`, of the highest that is lower than that version.
+ */
+export function latestAppTag(tags: string[], below?: string): string | undefined {
+  const limit = below === undefined ? undefined : numbers(appTag(below));
+  return tags
+    .flatMap((tag) => {
+      const parts = numbers(tag);
+      return parts && (!limit || compare(parts, limit) < 0) ? [{ tag, parts }] : [];
+    })
+    .sort((a, b) => compare(b.parts, a.parts))[0]?.tag;
+}
+
+function numbers(tag: string): number[] | undefined {
+  return /^app-v(\d+)\.(\d+)\.(\d+)$/.exec(tag)?.slice(1).map(Number);
+}
+
+function compare(a: number[], b: number[]): number {
+  const differs = a.findIndex((part, i) => part !== b[i]);
+  return differs < 0 ? 0 : (a[differs] ?? 0) - (b[differs] ?? 0);
 }
 
 if (import.meta.main) {

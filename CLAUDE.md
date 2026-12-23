@@ -171,7 +171,7 @@ To cut one, when the owner asks, run `pnpm app:release`. It waits for CI on `mai
 
 If one of those last checks fails, the Tauri app's copies may be offered the release. Run `gh release edit app-v<version> --prerelease` at once, then find out why.
 
-If the build fails before anything is published, fix it in a PR, move the tag as for the Tauri app (`app-v<version>` in place of `v<version>`) and run `pnpm app:release` again.
+If the workflow fails before anything is published, delete the tag (`git push origin :refs/tags/app-v<version> && git tag -d app-v<version>`), fix it in a PR and run `pnpm app:release` again. The tag goes first: `pnpm check` takes a tagged version for a released one.
 
 To undo a bad release, fix forward: installed copies only move up, and the fix carries a higher version anyway. To stop it spreading meanwhile, delete the release's assets (`gh release delete-asset app-v<version> <name>`); copies that have not updated no longer find it. Do not mark it a full release, and do not move a published tag.
 
