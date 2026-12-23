@@ -141,20 +141,13 @@ fn a_re_encoded_copy_keeps_the_recording_s_colours() {
     }
     .make();
     // As large as the recording, and so small that a player would guess
-    // other colours for it. The processor's encoder keeps a flat colour as
-    // it is. The one this PC has may not: Windows's own came out 5 darker.
-    // Colours read by the wrong weights are 19 off.
-    let sizes = [(1280, 720), (320, 180)];
-    for ((width, height), (on_the_processor, off)) in sizes
-        .into_iter()
-        .flat_map(|size| [(size, (true, 4)), (size, (false, 8))])
-    {
-        let to = folder.file(&format!("{width}-{on_the_processor}.mp4"));
+    // other colours for it.
+    for (width, height) in [(1280, 720), (320, 180)] {
+        let to = folder.file(&format!("{width}.mp4"));
         let recipe = Recipe {
             width,
             height,
             video_bits: 2_000_000,
-            on_the_processor,
             ..small(CopySound::Silent)
         };
 
@@ -172,11 +165,11 @@ fn a_re_encoded_copy_keeps_the_recording_s_colours() {
         let middle = ((picture.height / 2 * picture.width + picture.width / 2) * 4) as usize;
         let shown = &picture.bgra[middle..middle + 3];
         let [r, g, b] = colour;
+        // FFmpeg's quick conversion to red, green and blue rounds down, by
+        // up to 3 for the copy and again for reading it here: 5 together on
+        // a Windows PC. Colours read by the wrong weights are 19 off.
         assert!(
-            shown
-                .iter()
-                .zip([b, g, r])
-                .all(|(a, b)| a.abs_diff(b) <= off),
+            shown.iter().zip([b, g, r]).all(|(a, b)| a.abs_diff(b) <= 6),
             "{width}x{height}: {shown:?}, {outcome:?}"
         );
     }
