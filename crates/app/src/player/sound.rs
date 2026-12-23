@@ -14,33 +14,29 @@ use recorder_media::{SoundFeed, SoundFormat, SoundOut};
 
 #[derive(Default)]
 struct Speakers {
-    /// `None` until a video wants to be heard; `Some(None)` on a machine
-    /// with no sound device, so it is asked for once.
-    out: Option<Option<SoundOut>>,
+    /// `None` until a video wants to be heard. From then on it looks after
+    /// itself: a device that is lost, or was never there, is asked for
+    /// again while the video plays on.
+    out: Option<SoundOut>,
 }
 
 impl Global for Speakers {}
 
-/// The format a video must decode its sound into to be heard, or `None`
-/// when there is nothing to hear it through.
+/// The format a video must decode its sound into to be heard. `None` is
+/// only for tests.
 pub fn format(cx: &mut App) -> Option<SoundFormat> {
     // Tests run without a sound device, on the time that passes.
     if cfg!(test) {
         return None;
     }
     let speakers = cx.default_global::<Speakers>();
-    let out = speakers.out.get_or_insert_with(|| {
-        SoundOut::open()
-            .inspect_err(|e| log::warn!("{e}; playing without sound"))
-            .ok()
-    });
-    out.as_ref().map(SoundOut::format)
+    Some(speakers.out.get_or_insert_with(SoundOut::open).format())
 }
 
 /// Plays this feed through the output in place of any other. `None` is
 /// silence.
 pub fn connect(feed: Option<SoundFeed>, cx: &mut App) {
-    if let Some(Some(out)) = &cx.default_global::<Speakers>().out {
+    if let Some(out) = &cx.default_global::<Speakers>().out {
         out.play(feed);
     }
 }

@@ -27,6 +27,7 @@ use ffmpeg::{ChannelLayout, Dictionary, Rational, codec, ffi, frame};
 use ffmpeg_next as ffmpeg;
 
 use crate::encoders::{self, PictureCodec, SetUp, set_up};
+use crate::planes::Weights;
 use crate::{Error, FrameRate, SoundFormat, SoundTrack};
 
 /// A key frame at least this often, in seconds, so the export seeks well
@@ -377,6 +378,16 @@ impl PictureOut {
             encoder.set_time_base(time_base);
             encoder.set_frame_rate(Some(per_second));
             encoder.set_gop((rate.per_second() * KEY_FRAME_EVERY).round().max(1.0) as u32);
+            // The file says how its colours are to be read. Left unsaid,
+            // each player guesses.
+            // SAFETY: the encoder's own context, not yet opened.
+            unsafe {
+                let raw = encoder.as_mut_ptr();
+                (*raw).colorspace = ffi::AVColorSpace::AVCOL_SPC_BT709;
+                (*raw).color_primaries = ffi::AVColorPrimaries::AVCOL_PRI_BT709;
+                (*raw).color_trc = ffi::AVColorTransferCharacteristic::AVCOL_TRC_BT709;
+                (*raw).color_range = ffi::AVColorRange::AVCOL_RANGE_MPEG;
+            }
             if global_header {
                 encoder.set_flags(codec::Flags::GLOBAL_HEADER);
             }
@@ -404,7 +415,7 @@ impl PictureOut {
                     continue;
                 }
             };
-            let scaler = scaling::Context::get(
+            let mut scaler = scaling::Context::get(
                 Pixel::BGRA,
                 from.0,
                 from.1,
@@ -414,6 +425,7 @@ impl PictureOut {
                 scaling::Flags::BILINEAR,
             )
             .map_err(failed)?;
+            Weights::WRITTEN.written_by(&mut scaler);
             let mut stream = output.add_stream(codec).map_err(failed)?;
             stream.set_parameters(&encoder);
             stream.set_time_base(time_base);

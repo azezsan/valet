@@ -20,6 +20,8 @@
 //!   worse.
 //! - A day after the game last fell behind, one step is taken back, and
 //!   the stepping may go on again.
+//! - A new version of the app forgets every step: it may keep up where the
+//!   last one did not.
 //!
 //! When a step takes effect is the built-in recorder's rule: at the next
 //! start, never in a recording that is running.
@@ -296,10 +298,23 @@ impl Game {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Games {
+    /// The app's version the steps were taken in. Empty in a file from
+    /// before it was kept.
+    pub version: String,
     pub games: BTreeMap<String, Game>,
 }
 
 impl Games {
+    /// The steps as the app's `version` starts from them: none when they
+    /// were taken in another one.
+    pub fn in_version(mut self, version: &str) -> Self {
+        if self.version != version {
+            self.version = version.to_string();
+            self.games.clear();
+        }
+        self
+    }
+
     /// The steps of the game whose executable is `process`.
     pub fn of(&self, process: &str) -> Game {
         self.games
@@ -619,6 +634,27 @@ mod tests {
     }
 
     #[test]
+    fn a_new_version_of_the_app_records_every_game_as_chosen_again() {
+        let mut game = Game::default();
+        game.fell_behind(600, 1_000, &QHD_240, QHD);
+        let mut games = Games::default().in_version("0.1.1");
+        games.keep("deadlock.exe", game);
+
+        let same = games.clone().in_version("0.1.1");
+        assert_eq!(same.of("deadlock.exe"), game);
+
+        let newer = games.in_version("0.1.2");
+        assert_eq!(newer.of("deadlock.exe"), Game::default());
+        assert_eq!(newer.version, "0.1.2");
+
+        // A file from before the version was kept.
+        let old = r#"{"games":{"deadlock.exe":{"step":"processor"}}}"#;
+        let old: Games = serde_json::from_str(old).unwrap();
+        assert_eq!(old.of("deadlock.exe").step, Some(Step::Processor));
+        assert_eq!(old.in_version("0.1.2").games.len(), 0);
+    }
+
+    #[test]
     fn a_quiet_day_takes_one_step_back() {
         const DAY: u64 = 24 * 60 * 60;
         let mut game = Game::default();
@@ -706,7 +742,7 @@ mod tests {
 
     #[test]
     fn the_steps_survive_the_file_they_are_kept_in() {
-        let mut games = Games::default();
+        let mut games = Games::default().in_version("0.1.2");
         let mut deadlock = Game::default();
         deadlock.fell_behind(400, 1_000, &QHD_240, QHD);
         games.keep("deadlock.exe", deadlock);
@@ -715,7 +751,7 @@ mod tests {
 
         assert_eq!(
             text,
-            "{\"games\":{\"deadlock.exe\":{\"step\":\"lighterSettings\",\"since\":1000,\
+            "{\"version\":\"0.1.2\",\"games\":{\"deadlock.exe\":{\"step\":\"lighterSettings\",\"since\":1000,\
              \"lossBefore\":400,\"stopped\":false}}}"
         );
         assert_eq!(serde_json::from_str::<Games>(&text).unwrap(), games);

@@ -613,6 +613,46 @@ pub fn is_below_normal() -> bool {
     false
 }
 
+#[cfg(windows)]
+mod windows_ahead;
+
+/// Asks Windows not to let a busy game hold this process up: to run it at
+/// full speed though it has no window, and to let OBS's engine raise it on
+/// the graphics card. For the recorder process, before it starts the engine;
+/// [`raise_graphics_device`] is for after. Returns what was asked and answered, for the log. Off
+/// Windows nothing is asked.
+pub fn keep_up_beside_a_game() -> Vec<String> {
+    #[cfg(windows)]
+    return windows_ahead::ask();
+    #[cfg(not(windows))]
+    Vec::new()
+}
+
+/// Runs this process above normal priority, or at normal again. Off
+/// Windows nothing changes.
+pub fn above_normal(above: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    return windows_ahead::above_normal(above);
+    #[cfg(not(windows))]
+    {
+        let _ = above;
+        Ok(())
+    }
+}
+
+/// Puts the work of `device`, the graphics device of OBS's engine, before
+/// that of other programs, unless the engine has done so itself or the card
+/// is Intel's, which the engine leaves alone too. Returns
+/// where the process stands with the graphics card, in words for the log.
+///
+/// # Safety
+/// `device` is null or a live COM object, for as long as the call lasts.
+#[cfg(windows)]
+pub unsafe fn raise_graphics_device(device: *mut std::ffi::c_void) -> Result<String, String> {
+    // SAFETY: as the caller promises.
+    unsafe { windows_ahead::graphics_device(device) }
+}
+
 // Instant replay on disk (#82).
 
 /// Wraps `secret` so that only the Windows account this runs as can

@@ -21,7 +21,9 @@ use recorder_render::{PictureCanvas, Size};
 
 /// A picture of colour bars, 320 by 240, and its untouched edit.
 fn screenshot() -> (Picture, PictureEdit) {
-    let picture = first_picture(&bars(false));
+    // A screenshot is red, green and blue, as a drawn frame is.
+    let held = first_picture(&bars(false));
+    let picture = renderer().canvas().draw(&held, Size::of(&held)).unwrap();
     let edit = PictureEdit::of(Path::new("bars.png"), picture.width, picture.height);
     (picture, edit)
 }

@@ -164,6 +164,7 @@ fn plan_with(
             frames_per_second,
             quality: rate.quality,
             top_kbps: rate.top_kbps,
+            average_kbps: rate.average_kbps,
             b_frames,
             hdr,
         }
@@ -572,6 +573,7 @@ mod tests {
         let attempts = plan(&quality, FULL_HD, &ids(&[NVIDIA[0]]), |_| false);
         assert_eq!(attempts[0].height, 1080);
         assert_eq!(attempts[0].top_kbps, 24_357);
+        assert_eq!(attempts[0].average_kbps, Some(16_238));
     }
 
     #[test]

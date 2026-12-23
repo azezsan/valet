@@ -59,10 +59,21 @@ pub fn bars(hdr: bool) -> TestFile {
     .make()
 }
 
-/// A video's first picture, as the renderer is handed it.
+/// A video's first picture, as the player, the editor and an export hand
+/// it to the renderer: as the video holds it, or in its HDR signal.
 pub fn first_picture(file: &TestFile) -> Picture {
+    first_picture_with(file, true)
+}
+
+/// A video's first picture in red, green and blue, by FFmpeg's scaler.
+pub fn first_picture_by_ffmpeg(file: &TestFile) -> Picture {
+    first_picture_with(file, false)
+}
+
+fn first_picture_with(file: &TestFile, keep_planes: bool) -> Picture {
     let options = DecodeOptions {
         keep_hdr: true,
+        keep_planes,
         ..DecodeOptions::default()
     };
     let mut decoder = recorder_media::open(file.path())
@@ -80,6 +91,7 @@ pub fn first_picture(file: &TestFile) -> Picture {
 /// The colour (red, green, blue) of the pixel at `x`, `y`.
 pub fn colour_at(frame: &Picture, x: u32, y: u32) -> [u8; 3] {
     assert!(frame.hdr.is_none(), "a frame is at normal brightness");
+    assert!(frame.planes.is_none(), "a frame is red, green and blue");
     let at = ((y * frame.width + x) * 4) as usize;
     [frame.bgra[at + 2], frame.bgra[at + 1], frame.bgra[at]]
 }
@@ -93,6 +105,7 @@ pub fn flat(width: u32, height: u32, [r, g, b]: [u8; 3]) -> Picture {
         height,
         bgra: [b, g, r, 255].repeat((width * height) as usize),
         hdr: None,
+        planes: None,
     }
 }
 
@@ -174,11 +187,17 @@ fn compare(
     }
 }
 
+/// The picture an exported file shows at `at`.
+pub fn read_back(exported: &Edit, at: Duration) -> Picture {
+    decoded(exported, at).in_bgra()
+}
+
 /// The picture the preview's player hands its renderer for the edit time
 /// `at`: decoded from the edit's parts, not yet drawn.
 pub fn decoded(edit: &Edit, at: Duration) -> Picture {
     let options = DecodeOptions {
         keep_hdr: true,
+        keep_planes: true,
         ..DecodeOptions::default()
     };
     let parts = edit.parts.iter().map(Part::range).collect();

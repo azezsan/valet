@@ -1,10 +1,16 @@
-//! Decoding: a video file in, pictures and sound out, in the file's order.
+//! Decoding: a video file in, pictures and sound out, in the order of time.
+//!
+//! A file need not store its pictures and its sound side by side: Valet's
+//! own recordings hold a second or more of pictures and then the sound that
+//! belongs to them. The decoder reads ahead and hands out each picture with
+//! the sound around it, so whatever plays it needs only a short queue.
 //!
 //! Pictures are decoded on the graphics card when FFmpeg has a hardware
 //! decoder for the codec that works on this machine (Direct3D 11 on
 //! Windows, VideoToolbox on macOS), and on the processor otherwise. Either
-//! way a picture leaves here as BGRA bytes in ordinary memory, scaled down
-//! to the width asked for, because that is what the window can draw.
+//! way a picture leaves here in ordinary memory: as BGRA bytes scaled down
+//! to the width asked for, because that is what the window can draw, or for
+//! the renderer as the video holds it ([`Planes`]).
 //!
 //! ffmpeg-next has no safe wrapper for hardware decoding, scaling into a
 //! plain buffer or exact seeking, so those go through its raw bindings.
@@ -21,10 +27,18 @@ use ffmpeg::{ChannelLayout, codec, ffi, frame, media};
 use ffmpeg_next as ffmpeg;
 
 use crate::growing::Pieces;
+use crate::planes::{Planes, Weights};
 use crate::{Error, Facts, Media, open_input};
 
 /// The widest picture the window is given. Wider videos are scaled down.
 pub const MAX_PICTURE_WIDTH: u32 = 1920;
+
+/// How far the decoder reads ahead of itself, in the time and the size of
+/// what is waiting, to find the sound that belongs to a picture or the
+/// other way round. A track that ends before the other, or has a hole, has
+/// nothing to find: past this the other goes on alone.
+const LONGEST_READ_AHEAD: Duration = Duration::from_secs(10);
+const LARGEST_READ_AHEAD: usize = 64 << 20;
 
 /// The graphics-card decoders to try, in order, with the name reported
 /// for each. One that FFmpeg was built without, or that this machine
@@ -52,6 +66,11 @@ pub struct DecodeOptions {
     /// brightness. Without it they come out as eight-bit colour that looks
     /// washed out.
     pub keep_hdr: bool,
+    /// Whether pictures may be left as the video holds them
+    /// ([`Picture::planes`]), for the renderer to turn into colours. Much
+    /// less work than making BGRA here. A picture the renderer could not
+    /// take that way still comes out as BGRA.
+    pub keep_planes: bool,
 }
 
 impl Default for DecodeOptions {
@@ -62,6 +81,7 @@ impl Default for DecodeOptions {
             sound_track: 0,
             hardware: true,
             keep_hdr: false,
+            keep_planes: false,
         }
     }
 }
@@ -96,11 +116,20 @@ pub struct Picture {
     /// something else in the same room: each pixel is one 32-bit number,
     /// low byte first, with red in its lowest ten bits, then green, then
     /// blue. Only the renderer can show that.
+    ///
+    /// Empty for a picture that is still as the video holds it
+    /// ([`planes`](Self::planes)).
     pub bgra: Vec<u8>,
     /// The HDR signal the pixels are still in, for a picture decoded with
     /// [`DecodeOptions::keep_hdr`] from an HDR video. `None` is a picture
     /// at normal brightness, ready for the window.
     pub hdr: Option<HdrSignal>,
+    /// The picture as the video holds it, in place of
+    /// [`bgra`](Self::bgra), for one decoded with
+    /// [`DecodeOptions::keep_planes`]. They have the video's own size;
+    /// `width` and `height` are the size to draw them at. Only the
+    /// renderer can show that.
+    pub planes: Option<Planes>,
 }
 
 /// How an HDR video writes brightness down. Its colours are BT.2020's.
@@ -110,6 +139,24 @@ pub enum HdrSignal {
     Pq,
     /// HLG (ARIB STD-B67): what cameras and broadcasts use.
     Hlg,
+}
+
+impl Picture {
+    /// This picture as BGRA, worked out here if it is still as the video
+    /// holds it: for when the renderer, which does that better and faster,
+    /// could not.
+    pub fn in_bgra(self) -> Self {
+        let Some(planes) = &self.planes else {
+            return self;
+        };
+        Self {
+            width: planes.width,
+            height: planes.height,
+            bgra: planes.to_bgra(),
+            planes: None,
+            ..self
+        }
+    }
 }
 
 impl std::fmt::Debug for Picture {
@@ -171,14 +218,65 @@ pub struct Decoder {
     options: DecodeOptions,
     pictures: Option<PictureDecoder>,
     sound: Option<SoundDecoder>,
+    /// Read and not yet decoded.
+    waiting: Waiting,
     /// Decoded and not yet handed out.
     ready: VecDeque<Decoded>,
     /// After a seek: where it asked to be. What comes before is dropped.
     from: Duration,
+    /// Pictures replaced before this are not worth bringing into memory,
+    /// and how many were not.
+    too_late: Duration,
+    passed_over: u64,
     ended: bool,
     /// Look back (#89): the pieces of a recording in progress, for a
     /// decoder that follows one, and how many of them `input` reads.
     following: Option<(Pieces, usize)>,
+}
+
+/// What was read of the file ahead of being decoded, one queue a track.
+#[derive(Default)]
+struct Waiting {
+    pictures: Queue,
+    sound: Queue,
+    /// Why nothing more can be read: the end of the file, or a failure.
+    stopped: Option<ffmpeg::Error>,
+}
+
+/// Packets of one track in the file's order.
+#[derive(Default)]
+struct Queue {
+    packets: VecDeque<(Duration, ffmpeg::Packet)>,
+    /// Their size together.
+    bytes: usize,
+}
+
+impl Queue {
+    fn push(&mut self, at: Duration, packet: ffmpeg::Packet) {
+        self.bytes += packet.size();
+        self.packets.push_back((at, packet));
+    }
+
+    fn pop(&mut self) -> Option<ffmpeg::Packet> {
+        let (_, packet) = self.packets.pop_front()?;
+        self.bytes -= packet.size();
+        Some(packet)
+    }
+
+    /// When the first packet is due for decoding.
+    fn first(&self) -> Option<Duration> {
+        self.packets.front().map(|(at, _)| *at)
+    }
+
+    /// Whether so much is waiting that the other track is not read for
+    /// any longer.
+    fn is_long(&self) -> bool {
+        let time = match (self.packets.front(), self.packets.back()) {
+            (Some((first, _)), Some((last, _))) => last.saturating_sub(*first),
+            _ => Duration::ZERO,
+        };
+        time >= LONGEST_READ_AHEAD || self.bytes >= LARGEST_READ_AHEAD
+    }
 }
 
 // SAFETY: a decoder owns every FFmpeg object it points at and shares none,
@@ -229,6 +327,8 @@ impl Decoder {
         // The pieces written since, read on by the same decoders.
         self.input = pieces.input_from(*read)?;
         *read = pieces.count();
+        self.read_only_used();
+        self.waiting.stopped = None;
         self.ended = false;
         Ok(true)
     }
@@ -262,17 +362,38 @@ impl Decoder {
                 .transpose()?,
             None => None,
         };
-        Ok(Self {
+        let mut decoder = Self {
             input,
             start,
             options,
             pictures,
             sound,
+            waiting: Waiting::default(),
             ready: VecDeque::new(),
             from: Duration::ZERO,
+            too_late: Duration::ZERO,
+            passed_over: 0,
             ended: false,
             following,
-        })
+        };
+        decoder.read_only_used();
+        Ok(decoder)
+    }
+
+    /// Tells FFmpeg to leave the tracks nobody decodes on the disk. A
+    /// recording can hold five more sound tracks than are heard.
+    fn read_only_used(&mut self) {
+        let used = [
+            self.pictures.as_ref().map(|pictures| pictures.stream),
+            self.sound.as_ref().map(|sound| sound.stream),
+        ];
+        for mut stream in self.input.streams_mut() {
+            if !used.contains(&Some(stream.index())) {
+                // SAFETY: the stream belongs to `input`, and nothing else
+                // is reading it.
+                unsafe { (*stream.as_mut_ptr()).discard = ffi::AVDiscard::AVDISCARD_ALL };
+            }
+        }
     }
 
     /// The next picture or stretch of sound, or `None` at the end of the
@@ -301,6 +422,7 @@ impl Decoder {
             pieces.look();
             self.input = pieces.input_from(pieces.piece_at(to))?;
             *read = pieces.count();
+            self.read_only_used();
             self.restart_at(to);
             return Ok(());
         }
@@ -334,9 +456,21 @@ impl Decoder {
         if let Some(sound) = &mut self.sound {
             sound.flush();
         }
+        self.waiting = Waiting::default();
         self.ready.clear();
         self.from = to;
+        self.too_late = Duration::ZERO;
         self.ended = false;
+    }
+
+    /// Pictures that are replaced by the next one before `before` are from
+    /// now on decoded, because the ones after them need them, and not
+    /// handed out: whoever plays this is past them. Zero hands out all
+    /// again. Returns how many were passed over since this was last
+    /// called.
+    pub fn pass_over(&mut self, before: Duration) -> u64 {
+        self.too_late = before;
+        std::mem::take(&mut self.passed_over)
     }
 
     /// The graphics-card decoder that made the last picture, or `None` if
@@ -345,34 +479,38 @@ impl Decoder {
         self.pictures.as_ref().and_then(|p| p.accelerated)
     }
 
-    /// Reads one packet and decodes it, or finishes the decoders at the
-    /// end of the file.
+    /// Decodes the next packet in the order of time, or finishes the
+    /// decoders at the end of the file.
     fn decode_more(&mut self) -> Result<(), Error> {
-        let mut packet = ffmpeg::Packet::empty();
-        match packet.read(&mut self.input) {
-            Ok(()) => {
-                let index = packet.stream();
-                if let Some(pictures) = &mut self.pictures
-                    && pictures.stream == index
-                {
-                    let sent = pictures.decoder.send_packet(&packet);
-                    let received = sent.and_then(|()| self.receive_pictures());
-                    if let Err(e) = received {
-                        self.recover_pictures(e)?;
-                    }
-                } else if let Some(sound) = &mut self.sound
-                    && sound.stream == index
-                {
-                    // A damaged stretch of sound is skipped, not fatal.
-                    if sound.decoder.send_packet(&packet).is_ok() {
-                        self.receive_sound();
-                    }
+        self.read_ahead();
+        let pictures_first = match (self.waiting.pictures.first(), self.waiting.sound.first()) {
+            (Some(picture), Some(sound)) => picture <= sound,
+            (picture, _) => picture.is_some(),
+        };
+        if pictures_first && let Some(packet) = self.waiting.pictures.pop() {
+            if let Some(pictures) = &mut self.pictures {
+                let sent = pictures.decoder.send_packet(&packet);
+                let received = sent.and_then(|()| self.receive_pictures());
+                if let Err(e) = received {
+                    self.recover_pictures(e)?;
                 }
             }
+            return Ok(());
+        }
+        if let Some(packet) = self.waiting.sound.pop() {
+            // A damaged stretch of sound is skipped, not fatal.
+            if let Some(sound) = &mut self.sound
+                && sound.decoder.send_packet(&packet).is_ok()
+            {
+                self.receive_sound();
+            }
+            return Ok(());
+        }
+        match self.waiting.stopped {
             // The end of what is written of a recording in progress: the
             // decoders are left as they are, to go on with the next piece.
-            Err(ffmpeg::Error::Eof) if self.following.is_some() => self.ended = true,
-            Err(ffmpeg::Error::Eof) => {
+            Some(ffmpeg::Error::Eof) if self.following.is_some() => self.ended = true,
+            Some(ffmpeg::Error::Eof) => {
                 if let Some(pictures) = &mut self.pictures {
                     let _ = pictures.decoder.send_eof();
                     if let Err(e) = self.receive_pictures() {
@@ -386,9 +524,52 @@ impl Decoder {
                 }
                 self.ended = true;
             }
-            Err(e) => return Err(Error::new("could not read the video", e)),
+            Some(e) => {
+                self.waiting.stopped = None;
+                return Err(Error::new("could not read the video", e));
+            }
+            None => {}
         }
         Ok(())
+    }
+
+    /// Reads until a packet of each track that is decoded is waiting, the
+    /// file ends, or one track is too far ahead of the other.
+    fn read_ahead(&mut self) {
+        let pictures = self.pictures.as_ref().map(|p| (p.stream, p.time_base));
+        let sound = self.sound.as_ref().map(|s| (s.stream, s.time_base));
+        while self.waiting.stopped.is_none() {
+            let wanted = (pictures.is_some() && self.waiting.pictures.packets.is_empty())
+                || (sound.is_some() && self.waiting.sound.packets.is_empty())
+                || (pictures.is_none() && sound.is_none());
+            if !wanted || self.waiting.pictures.is_long() || self.waiting.sound.is_long() {
+                return;
+            }
+            let mut packet = ffmpeg::Packet::empty();
+            if let Err(e) = packet.read(&mut self.input) {
+                self.waiting.stopped = Some(e);
+                return;
+            }
+            let index = packet.stream();
+            let (queue, time_base) = match (pictures, sound) {
+                (Some((stream, time_base)), _) if stream == index => {
+                    (&mut self.waiting.pictures, time_base)
+                }
+                (_, Some((stream, time_base))) if stream == index => {
+                    (&mut self.waiting.sound, time_base)
+                }
+                _ => continue,
+            };
+            // One without a time goes with the one before it.
+            let last = queue.packets.back().map(|(at, _)| *at);
+            let at = packet
+                .dts()
+                .or(packet.pts())
+                .map(|at| seconds(at, time_base))
+                .or(last)
+                .unwrap_or_default();
+            queue.push(at, packet);
+        }
     }
 
     fn receive_pictures(&mut self) -> Result<(), ffmpeg::Error> {
@@ -410,6 +591,11 @@ impl Decoder {
             // before the target is reached: never shown.
             if at + pictures.frame_time <= self.from && !pictures.frame_time.is_zero() {
                 pictures.decoded += 1;
+                continue;
+            }
+            if at + pictures.frame_time <= self.too_late {
+                pictures.decoded += 1;
+                self.passed_over += 1;
                 continue;
             }
             let picture = pictures.convert(&decoded, at.max(self.from), at)?;
@@ -463,6 +649,7 @@ struct PictureDecoder {
     frame_time: Duration,
     max_width: u32,
     keep_hdr: bool,
+    keep_planes: bool,
     /// Whether a graphics-card decoder was attached when this was opened.
     hardware: bool,
     /// The pixel format of pictures still on the graphics card, and the
@@ -480,6 +667,7 @@ struct Scaler {
     from: (Pixel, u32, u32),
     to: (u32, u32),
     hdr: Option<HdrSignal>,
+    weights: Weights,
     context: scaling::Context,
 }
 
@@ -539,6 +727,7 @@ impl PictureDecoder {
             frame_time,
             max_width: options.max_width.max(2),
             keep_hdr,
+            keep_planes: options.keep_planes,
             hardware: hardware_format.is_some(),
             hardware_format,
             accelerated: None,
@@ -552,8 +741,9 @@ impl PictureDecoder {
         Some(seconds(timestamp, self.time_base).saturating_sub(start))
     }
 
-    /// Brings a decoded picture into memory as BGRA at the size the window
-    /// gets, or in its HDR signal when that is kept.
+    /// Brings a decoded picture into memory: as the video holds it when
+    /// that is kept, and otherwise as BGRA at the size the window gets, or
+    /// in its HDR signal when that is kept.
     fn convert(
         &mut self,
         decoded: &frame::Video,
@@ -588,7 +778,27 @@ impl PictureDecoder {
         let hdr = self.keep_hdr.then(|| hdr_signal(decoded)).flatten();
         let from = (source.format(), source.width(), source.height());
         let to = scaled_size(from.1, from.2, self.max_width);
-        if !matches!(&self.scaler, Some(s) if s.from == from && s.to == to && s.hdr == hdr) {
+        let weights = Weights::of(decoded, hdr.is_some());
+        // The renderer makes a picture smaller by blending the four pixels
+        // around each place, which leaves some out below half the size.
+        if self.keep_planes
+            && hdr.is_none()
+            && from.1 <= to.0 * 2
+            && let Some(planes) = Planes::of(source, weights)
+        {
+            return Ok(Picture {
+                at,
+                starts,
+                width: to.0,
+                height: to.1,
+                bgra: Vec::new(),
+                hdr: None,
+                planes: Some(planes),
+            });
+        }
+        if !matches!(&self.scaler, Some(s) if s.from == from && s.to == to
+            && s.hdr == hdr && s.weights == weights)
+        {
             let flags = if to == (from.1, from.2) {
                 scaling::Flags::POINT
             } else {
@@ -603,13 +813,12 @@ impl PictureDecoder {
             };
             let mut context =
                 scaling::Context::get(from.0, from.1, from.2, pixel, to.0, to.1, flags)?;
-            if hdr.is_some() {
-                use_hdr_colours(&mut context, decoded);
-            }
+            weights.read_by(&mut context);
             self.scaler = Some(Scaler {
                 from,
                 to,
                 hdr,
+                weights,
                 context,
             });
         }
@@ -651,6 +860,7 @@ impl PictureDecoder {
             height: to.1,
             bgra,
             hdr,
+            planes: None,
         })
     }
 }
@@ -662,34 +872,6 @@ fn hdr_signal(decoded: &frame::Video) -> Option<HdrSignal> {
         TransferCharacteristic::SMPTE2084 => Some(HdrSignal::Pq),
         TransferCharacteristic::ARIB_STD_B67 => Some(HdrSignal::Hlg),
         _ => None,
-    }
-}
-
-/// Makes `context` turn an HDR picture's brightness-and-colour planes into
-/// red, green and blue with BT.2020's weights (BT.709's if the video asks
-/// for them). Left alone, the scaler uses BT.601's, which tints every
-/// colour.
-fn use_hdr_colours(context: &mut scaling::Context, decoded: &frame::Video) {
-    let weights = match decoded.color_space() {
-        ffmpeg::color::Space::BT709 => ffi::SWS_CS_ITU709,
-        _ => ffi::SWS_CS_BT2020,
-    };
-    let full_range = decoded.color_range() == ffmpeg::color::Range::JPEG;
-    // SAFETY: the context was just made. The table FFmpeg returns is
-    // static, and the call copies it. Brightness 0, contrast and
-    // saturation 1 (in 16.16 fixed point) change nothing else.
-    unsafe {
-        let table = ffi::sws_getCoefficients(weights as c_int);
-        ffi::sws_setColorspaceDetails(
-            context.as_mut_ptr(),
-            table,
-            c_int::from(full_range),
-            table,
-            1,
-            0,
-            1 << 16,
-            1 << 16,
-        );
     }
 }
 

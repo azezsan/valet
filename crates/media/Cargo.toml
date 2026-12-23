@@ -28,4 +28,7 @@ ffmpeg-next = { version = "=9.1.0", default-features = false, features = [
 log = "0.4"
 
 [dev-dependencies]
+# Holds Media Foundation open for the tests that open its encoders side by
+# side, as the app does.
+recorder-core = { path = "../core" }
 recorder-media = { path = ".", features = ["test-support"] }

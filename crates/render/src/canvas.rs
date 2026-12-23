@@ -10,6 +10,7 @@ use recorder_core::edit::text::{Shown, Text};
 use recorder_core::edit::vertical::{BACKGROUND_SQUARE, Framed};
 use recorder_media::{HdrSignal, Picture};
 
+use crate::planes::{self, PlanesOnCard};
 use crate::renderer::FRAME_FORMAT;
 use crate::text::Letters;
 use crate::{Error, Renderer, Size};
@@ -43,6 +44,9 @@ struct Source {
     size: Size,
     hdr: Option<HdrSignal>,
     texture: wgpu::Texture,
+    /// The planes the texture is drawn from, for a picture that comes as
+    /// the video holds it.
+    planes: Option<PlanesOnCard>,
     bind_group: wgpu::BindGroup,
     /// Vertical 9:16 (#67): the picture with what is drawn behind it.
     behind_group: wgpu::BindGroup,
@@ -201,7 +205,16 @@ impl Canvas {
         let area = framed.area;
         let card = &*self.renderer.0;
         let from = Size::of(picture);
-        for side in [from.width, from.height, size.width, size.height] {
+        let held = picture.planes.as_ref();
+        let (across, down) = held.map_or((1, 1), |planes| (planes.width, planes.height));
+        for side in [
+            from.width,
+            from.height,
+            size.width,
+            size.height,
+            across,
+            down,
+        ] {
             if side == 0 || side > card.longest_side {
                 return Err(Error::new(
                     "could not draw the frame",
@@ -212,7 +225,11 @@ impl Canvas {
                 ));
             }
         }
-        if picture.bgra.len() != from.width as usize * from.height as usize * 4 {
+        let whole = match held {
+            Some(planes) => planes::whole(planes),
+            None => picture.bgra.len() == from.width as usize * from.height as usize * 4,
+        };
+        if !whole {
             return Err(Error::new(
                 "could not draw the frame",
                 "the picture does not hold its own size",
@@ -254,20 +271,29 @@ impl Canvas {
                 .get_or_insert_with(|| crate::blur::Shrinks::new(&self.renderer, &source.texture));
         }
         let (source, frame) = (
-            self.source.as_ref().expect("just set"),
+            self.source.as_mut().expect("just set"),
             self.frame.as_ref().expect("just set"),
         );
 
-        card.queue.write_texture(
-            source.texture.as_image_copy(),
-            &picture.bgra,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(from.width * 4),
-                rows_per_image: Some(from.height),
-            },
-            extent(from),
-        );
+        match held {
+            Some(planes) => {
+                if !source.planes.as_ref().is_some_and(|held| held.fits(planes)) {
+                    source.planes = Some(PlanesOnCard::new(&self.renderer, planes));
+                }
+                let on_card = source.planes.as_mut().expect("just set");
+                on_card.upload(card, planes);
+            }
+            None => card.queue.write_texture(
+                source.texture.as_image_copy(),
+                &picture.bgra,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(from.width * 4),
+                    rows_per_image: Some(from.height),
+                },
+                extent(from),
+            ),
+        }
 
         let shown = crate::blur::shown_bytes(area, blurs);
         card.queue.write_buffer(&self.shown, 0, &shown);
@@ -280,6 +306,13 @@ impl Canvas {
         let mut encoder = card
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        if let Some(planes) = source.planes.as_ref().filter(|_| held.is_some()) {
+            let whole_picture = source.texture.create_view(&wgpu::TextureViewDescriptor {
+                mip_level_count: Some(1),
+                ..Default::default()
+            });
+            planes.draw(card, &mut encoder, &whole_picture);
+        }
         // Blur (#69): a blurred pixel is read from the picture's smaller
         // copies, which are drawn from this picture first.
         if let Some(shrinks) = source.shrinks.as_ref().filter(|_| blurs_anything) {
@@ -354,6 +387,7 @@ impl Canvas {
             height: size.height,
             bgra,
             hdr: None,
+            planes: None,
         })
     }
 }
@@ -576,6 +610,7 @@ impl Source {
             size,
             hdr,
             texture,
+            planes: None,
             bind_group,
             behind_group,
             shrinks: None,

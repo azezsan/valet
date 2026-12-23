@@ -133,7 +133,7 @@ Said of a recording when, for a minute, over a tenth of its pictures lagged or w
 _Avoid_: Overloaded, dropping frames, lagging
 
 **Lighter step**:
-One way a game that makes recording fall behind is recorded with less work: lighter encoder settings, then 60 frames a second, then 1080p, then 30 frames a second, then the processor's encoder. Steps are taken one at a time, for that game only, and each takes effect at the game's next recording.
+One way a game that makes recording fall behind is recorded with less work: lighter encoder settings, then 60 frames a second, then 1080p, then 30 frames a second, then the processor's encoder. Steps are taken one at a time, for that game only, and each takes effect at the game's next recording. A new version of the app starts every game over from the chosen quality.
 _Avoid_: Downgrade, degrade, fallback (that is an encoder that did not start)
 
 **HDR recording**:

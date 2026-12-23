@@ -102,5 +102,6 @@ fn cropped<'a>(picture: &'a Picture, edit: &PictureEdit) -> Cow<'a, Picture> {
         height,
         bgra,
         hdr: picture.hdr,
+        planes: None,
     })
 }

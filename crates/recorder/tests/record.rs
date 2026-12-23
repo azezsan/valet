@@ -6,6 +6,7 @@
 //! `cargo test -p recorder-process --test record -- --ignored --nocapture`.
 #![cfg(windows)]
 
+use std::sync::Mutex;
 use std::time::Duration;
 
 use recorder_core::mp4;
@@ -16,7 +17,40 @@ use recorder_core::recorder_process::{Notice, RecorderProcess};
 
 const WAIT: Duration = Duration::from_secs(60);
 
+/// Prints the recorder process's log: it says what Windows and OBS took of
+/// what they were asked. Settings OBS refused are kept for [`none_refused`].
+struct Printed;
+
+static REFUSED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// OBS took every setting the encoder was given. It records at a default of
+/// its own in place of one it refuses, which nobody would see in the file.
+fn none_refused() {
+    let refused = REFUSED.lock().unwrap();
+    assert!(refused.is_empty(), "{refused:#?}");
+}
+
+impl log::Log for Printed {
+    fn enabled(&self, _: &log::Metadata) -> bool {
+        true
+    }
+
+    fn log(&self, record: &log::Record) {
+        let line = format!("{}: {}", record.level(), record.args());
+        println!("{line}");
+        if line.contains(" refused ") {
+            REFUSED.lock().unwrap().push(line);
+        }
+    }
+
+    fn flush(&self) {}
+}
+
 fn recorder_process() -> RecorderProcess {
+    // Refused when an earlier test of this run set it already.
+    if log::set_logger(&Printed).is_ok() {
+        log::set_max_level(log::LevelFilter::Info);
+    }
     RecorderProcess::new(env!("CARGO_BIN_EXE_recorder-process"))
 }
 
@@ -58,6 +92,7 @@ fn three_seconds_of_the_screen_become_a_normal_mp4() {
         facts.audio_tracks, 5,
         "the full mix and a track for each of the four standard sound rows"
     );
+    none_refused();
     let seconds = facts.duration.expect("a normal MP4 states its length");
     assert!(
         (Duration::from_secs(2)..Duration::from_secs(6)).contains(&seconds),

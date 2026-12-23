@@ -50,6 +50,7 @@ impl EditFrames {
         let options = DecodeOptions {
             max_width: widest,
             keep_hdr: true,
+            keep_planes: true,
             ..DecodeOptions::default()
         };
         // The parts as one video, each at its own speed and in its own

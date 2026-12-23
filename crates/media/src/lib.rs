@@ -44,6 +44,7 @@ mod key_frames;
 mod paced;
 mod paced_sound;
 mod parts;
+mod planes;
 mod player;
 pub mod shutter;
 mod sound_out;
@@ -69,6 +70,7 @@ pub use sound_out::SoundOut;
 
 // The renderer's side of decoding (#60).
 pub use decoder::HdrSignal;
+pub use planes::{Planes, Standard, Weights};
 pub use player::PictureFinish;
 
 // Look back (#89): a recording read while it is still being written.

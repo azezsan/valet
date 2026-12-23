@@ -2,14 +2,17 @@
 //! pure rules that turn them into numbers for an encoder.
 //!
 //! Rules it enforces:
-//! - A level is a quality value and a top bitrate. The encoder aims for the
-//!   quality and never goes over the bitrate. Quality values are on AV1's
-//!   scale, 0 to 63; the recorder process brings one onto the scale of the
-//!   encoder that gets it.
+//! - A level is a quality value, a top bitrate and an average bitrate, two
+//!   thirds of the top. An encoder that can keep to an average is given it
+//!   and spends it on calm and busy scenes alike; any other aims for the
+//!   quality. Neither goes over the top. Quality values are on AV1's scale,
+//!   0 to 63; the recorder process brings one onto the scale of the encoder
+//!   that gets it.
 //! - The top bitrates are for AV1 at 2560×1440 and 60 frames a second. Any
 //!   other picture scales them by (pixels × frames a second ÷ that)^0.75,
 //!   then ×1.15 for HEVC or ×1.5 for H.264, held between 4 and 300 Mbps.
-//! - Custom's quality and top bitrate are used as typed, not scaled.
+//! - Custom's quality and top bitrate are used as typed, not scaled, and it
+//!   has no average: the quality typed is what is aimed for.
 //! - A recording is never larger than the screen: a resolution above the
 //!   screen's is the screen's.
 //! - HDR is off until chosen, and only HEVC and AV1 can hold it.
@@ -31,6 +34,9 @@ const REFERENCE_PIXELS_A_SECOND: f64 = 2560.0 * 1440.0 * 60.0;
 /// The bounds of a scaled top bitrate, in kilobits a second.
 const LEAST_TOP_KBPS: f64 = 4_000.0;
 const MOST_TOP_KBPS: f64 = 300_000.0;
+/// A level's average bitrate, as a share of its top one: the owner's
+/// comparison recorded at 16,000 with 24,000 at most.
+const AVERAGE_OF_TOP: (u32, u32) = (2, 3);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -229,8 +235,8 @@ pub struct Quality {
 impl Default for Quality {
     /// A new install records what the owner's comparison with ShadowPlay
     /// used (2026-12-10): H.264 at the screen's size and 60 frames a
-    /// second, which at 1080p averaged about 16 Mbps. Balanced tops out at
-    /// 24 Mbps there, so that average fits under it.
+    /// second, which at 1080p averaged 16 Mbps with 24 at most. Balanced
+    /// comes to the same there.
     fn default() -> Self {
         Self {
             level: Level::Balanced,
@@ -244,14 +250,18 @@ impl Default for Quality {
     }
 }
 
-/// What an encoder is asked for: aim for `quality`, never go over
-/// `top_kbps`.
+/// What an encoder is asked for: spend `average_kbps`, or aim for `quality`
+/// where there is no average or the encoder cannot keep to one, and never
+/// go over `top_kbps`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rate {
     /// On AV1's scale, 0 to 63. Lower is sharper and bigger.
     pub quality: u8,
     /// In kilobits a second.
     pub top_kbps: u32,
+    /// In kilobits a second. `None` for Custom, whose quality value is the
+    /// user's own.
+    pub average_kbps: Option<u32>,
 }
 
 impl Quality {
@@ -278,16 +288,20 @@ impl Quality {
             return Rate {
                 quality: self.custom_quality,
                 top_kbps: self.custom_top_mbps * 1000,
+                average_kbps: None,
             };
         };
         let pixels_a_second = f64::from(width) * f64::from(height) * f64::from(frames_per_second);
         let scaled = f64::from(reference_kbps)
             * (pixels_a_second / REFERENCE_PIXELS_A_SECOND).powf(0.75)
             * codec.bitrate_factor();
+        // Held between the bounds, so the cast cannot lose anything.
+        let top_kbps = scaled.clamp(LEAST_TOP_KBPS, MOST_TOP_KBPS).round() as u32;
+        let (part, whole) = AVERAGE_OF_TOP;
         Rate {
             quality,
-            // Held between the bounds, so the cast cannot lose anything.
-            top_kbps: scaled.clamp(LEAST_TOP_KBPS, MOST_TOP_KBPS).round() as u32,
+            top_kbps,
+            average_kbps: Some(top_kbps * part / whole),
         }
     }
 }
@@ -310,15 +324,19 @@ mod tests {
     #[test]
     fn the_levels_are_the_table_s_for_av1_at_1440p60() {
         let table = [
-            (Level::Ultra, 22, 60_000),
-            (Level::High, 26, 40_000),
-            (Level::Balanced, 30, 25_000),
-            (Level::Light, 34, 15_000),
+            (Level::Ultra, 22, 60_000, 40_000),
+            (Level::High, 26, 40_000, 26_666),
+            (Level::Balanced, 30, 25_000, 16_666),
+            (Level::Light, 34, 15_000, 10_000),
         ];
-        for (level, quality, top_kbps) in table {
+        for (level, quality, top_kbps, average_kbps) in table {
             assert_eq!(
                 at(level).rate(QHD, 60, Codec::Av1),
-                Rate { quality, top_kbps },
+                Rate {
+                    quality,
+                    top_kbps,
+                    average_kbps: Some(average_kbps)
+                },
                 "{level:?}"
             );
         }
@@ -377,21 +395,24 @@ mod tests {
         let rate = Rate {
             quality: 18,
             top_kbps: 75_000,
+            average_kbps: None,
         };
         assert_eq!(custom.rate(FULL_HD, 60, Codec::H264), rate);
         assert_eq!(custom.rate(UHD, 240, Codec::Av1), rate);
     }
 
     #[test]
-    fn a_new_install_records_about_what_the_comparison_used_at_1080p60() {
+    fn a_new_install_records_what_the_comparison_used_at_1080p60() {
         let new = Quality::default();
         assert_eq!(new.codec, Codec::H264);
         assert_eq!(new.frames_per_second, 60);
         assert_eq!(new.resolution, Resolution::Native);
-        // The comparison averaged about 16 Mbps. The top bitrate must leave
-        // room for that and not allow much more than half as much again.
-        let top = new.rate(FULL_HD, 60, new.codec).top_kbps;
-        assert!((16_000..=25_000).contains(&top), "{top}");
+        // The comparison (2026-12-10) was set to 16,000 kbps with 24,000 at
+        // most.
+        let rate = new.rate(FULL_HD, 60, new.codec);
+        assert!((24_000..=25_000).contains(&rate.top_kbps), "{rate:?}");
+        let average = rate.average_kbps.unwrap();
+        assert!((16_000..=16_500).contains(&average), "{rate:?}");
     }
 
     #[test]

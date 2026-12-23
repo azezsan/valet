@@ -382,6 +382,11 @@ pub struct Attempt {
     pub quality: u8,
     /// The bitrate the encoder never goes over, in kilobits a second.
     pub top_kbps: u32,
+    /// The bitrate to spend on average, in kilobits a second, by an encoder
+    /// that can keep to one. With none, and in any other encoder, the
+    /// quality is what is aimed for. Left out of the message when none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub average_kbps: Option<u32>,
     /// How many B-frames in a row the encoder may use.
     pub b_frames: u8,
 
@@ -553,6 +558,7 @@ mod tests {
                     frames_per_second: 60,
                     quality: 30,
                     top_kbps: 24_357,
+                    average_kbps: Some(16_238),
                     b_frames: 2,
                     hdr: false,
                 }],
@@ -564,7 +570,8 @@ mod tests {
             encode(&start),
             "{\"command\":\"start\",\"file\":\"a.mp4\",\"video\":{\"attempts\":[{\
              \"encoder\":\"obs_nvenc_h264_tex\",\"height\":1080,\"frames_per_second\":60,\
-             \"quality\":30,\"top_kbps\":24357,\"b_frames\":2}]}}\n"
+             \"quality\":30,\"top_kbps\":24357,\"average_kbps\":16238,\
+             \"b_frames\":2}]}}\n"
         );
         assert_eq!(decode::<Command>(&encode(&start)), Some(start));
     }
@@ -759,6 +766,7 @@ mod tests {
             frames_per_second: 60,
             quality: 30,
             top_kbps: 28_750,
+            average_kbps: None,
             b_frames: 2,
             hdr,
         };

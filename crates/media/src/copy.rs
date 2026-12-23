@@ -32,6 +32,7 @@ use ffmpeg::software::scaling;
 use ffmpeg::{ChannelLayout, Dictionary, Packet, Rational, codec, encoder, ffi, format, frame};
 use ffmpeg_next as ffmpeg;
 
+use crate::planes::Weights;
 use crate::{DecodeOptions, Decoded, Error, Picture, Sound, SoundFormat, open, open_input};
 
 /// The part of a video a copy holds.
@@ -558,26 +559,23 @@ fn write_encoded(
     Ok(Some(picture.name))
 }
 
-/// How the video says its colours are to be read. A copy says the same,
-/// since its pictures hold the same colours.
+/// How the copy says its colours are to be read: as the video does, since
+/// its pictures hold the same colours. How those are written down is the
+/// copy's own ([`Weights::WRITTEN`]).
 struct Colours {
-    space: ffi::AVColorSpace,
     primaries: ffi::AVColorPrimaries,
     transfer: ffi::AVColorTransferCharacteristic,
-    range: ffi::AVColorRange,
 }
 
 impl Colours {
     fn of(video: &Path) -> Result<Self, Error> {
         let input = open_input(video)?;
-        let unspecified = Self {
-            space: ffi::AVColorSpace::AVCOL_SPC_UNSPECIFIED,
-            primaries: ffi::AVColorPrimaries::AVCOL_PRI_UNSPECIFIED,
-            transfer: ffi::AVColorTransferCharacteristic::AVCOL_TRC_UNSPECIFIED,
-            range: ffi::AVColorRange::AVCOL_RANGE_UNSPECIFIED,
+        let normal = Self {
+            primaries: ffi::AVColorPrimaries::AVCOL_PRI_BT709,
+            transfer: ffi::AVColorTransferCharacteristic::AVCOL_TRC_BT709,
         };
         let Some(stream) = input.streams().best(ffmpeg::media::Type::Video) else {
-            return Ok(unspecified);
+            return Ok(normal);
         };
         let parameters = stream.parameters();
         // SAFETY: the stream's own parameters, alive as long as `input`.
@@ -588,15 +586,20 @@ impl Colours {
                 | ffi::AVColorTransferCharacteristic::AVCOL_TRC_ARIB_STD_B67
         );
         if hdr {
-            // Eight bits cannot be read as HDR. Left unsaid until the
-            // picture is brought down to normal brightness.
-            return Ok(unspecified);
+            // Eight bits cannot be read as HDR: the pictures were brought
+            // down to normal brightness.
+            return Ok(normal);
         }
+        // Said even where the video does not, or each player guesses.
         Ok(Self {
-            space: raw.color_space,
-            primaries: raw.color_primaries,
-            transfer: raw.color_trc,
-            range: raw.color_range,
+            primaries: match raw.color_primaries {
+                ffi::AVColorPrimaries::AVCOL_PRI_UNSPECIFIED => normal.primaries,
+                said => said,
+            },
+            transfer: match raw.color_trc {
+                ffi::AVColorTransferCharacteristic::AVCOL_TRC_UNSPECIFIED => normal.transfer,
+                said => said,
+            },
         })
     }
 }
@@ -664,10 +667,10 @@ impl PictureEncoder {
                 let raw = encoder.as_mut_ptr();
                 // Two seconds of room for a busy moment.
                 (*raw).rc_buffer_size = (recipe.video_bits * 2).min(i32::MAX as u64) as c_int;
-                (*raw).colorspace = colours.space;
+                (*raw).colorspace = ffi::AVColorSpace::AVCOL_SPC_BT709;
                 (*raw).color_primaries = colours.primaries;
                 (*raw).color_trc = colours.transfer;
-                (*raw).color_range = colours.range;
+                (*raw).color_range = ffi::AVColorRange::AVCOL_RANGE_MPEG;
             }
             if global_header {
                 encoder.set_flags(codec::Flags::GLOBAL_HEADER);
@@ -723,7 +726,7 @@ impl PictureEncoder {
 
         let from = (picture.width, picture.height);
         if !matches!(&self.scaler, Some((size, _)) if *size == from) {
-            let scaler = scaling::Context::get(
+            let mut scaler = scaling::Context::get(
                 Pixel::BGRA,
                 from.0,
                 from.1,
@@ -733,6 +736,7 @@ impl PictureEncoder {
                 scaling::Flags::BILINEAR,
             )
             .map_err(failed)?;
+            Weights::WRITTEN.written_by(&mut scaler);
             self.scaler = Some((from, scaler));
         }
         let (_, scaler) = self.scaler.as_mut().expect("just set");

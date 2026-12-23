@@ -330,6 +330,7 @@ fn encode_upright(
                 height: size.height,
                 bgra: [0, 0, 0, 255].repeat((size.width * size.height) as usize),
                 hdr: None,
+                planes: None,
                 ..picture
             }
         }

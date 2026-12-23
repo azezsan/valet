@@ -41,6 +41,7 @@ mod edit_frames;
 mod export;
 // Speed, reverse and hold (#64).
 mod pieces;
+mod planes;
 mod renderer;
 // Transitions (#71).
 mod transition;
