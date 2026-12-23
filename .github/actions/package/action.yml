@@ -1,0 +1,32 @@
+name: Package the new app
+description: Builds the new app for release and packs it. Leaves what a release carries in target/app-package/assets
+
+runs:
+  using: composite
+  steps:
+    # The recorder process's build script downloads the pinned OBS runtime
+    # and places it beside the exe (crates/recorder/build.rs); the package
+    # takes it from there.
+    - shell: bash
+      run: cargo build --release --locked -p recorder-app -p recorder-process
+    - id: vpk
+      shell: bash
+      run: echo "version=$(node scripts/app-package.ts vpk-version)" >> "$GITHUB_OUTPUT"
+    - uses: actions/setup-dotnet@v6
+      with:
+        dotnet-version: 8.0.x
+    # NuGet takes over a minute to hand it out.
+    - uses: actions/cache@v5
+      id: packer
+      with:
+        path: ${{ runner.temp }}/vpk
+        key: vpk-${{ runner.os }}-${{ steps.vpk.outputs.version }}
+    - name: Install Velopack's packer
+      if: steps.packer.outputs.cache-hit != 'true'
+      shell: bash
+      run: dotnet tool install --tool-path "$RUNNER_TEMP/vpk" vpk --version "${{ steps.vpk.outputs.version }}"
+    - name: Pack the Setup and the update packages
+      shell: bash
+      run: |
+        export PATH="$RUNNER_TEMP/vpk:$PATH"
+        node scripts/app-package.ts pack

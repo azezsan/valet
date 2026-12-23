@@ -65,10 +65,11 @@ What follows from sharing the repository:
 
 - `vpk pack --packId --packVersion --packDir --mainExe --packTitle --packAuthors --channel win --runtime win-x64 --outputDir`. Without `--runtime` the packer assumes a 32-bit app.
 - The version is semver with three parts.
-- To make the delta, the previous full package and its `releases.win.json` are copied into the output folder before packing. The packer then writes a feed that lists both versions.
+- To make the delta, the previous full package and its `releases.win.json` are copied into the output folder before packing. The packer then writes a feed that lists both versions. The small package only fits copies of that previous release, so `scripts/app-package.ts` notes which one it was, and packages are published only while it is still the latest (`scripts/tested-packages.ts`).
 - The packer runs on macOS for Windows as `vpk "[win]" pack ...`. That is how the script was tried without a Windows machine: `scripts/app-package.ts` with a stand-in exe produced the Setup, the full package, a delta against a first version, and the feed. A real build of the app has only been packed by CI.
+- The packer is the same on every runner, so CI keeps it in a cache (`.github/actions/package`).
 - No icon is set yet (`--icon` needs an `.ico`; the app has none). The Setup and the shortcuts show Velopack's default icon.
 
 ## Not verified
 
-Everything that needs Windows or a real release: the Setup installing without an administrator prompt, the installed app starting, an installed copy finding a pre-release, downloading it and restarting into it, the restart starting in the tray, the uninstaller, and the workflow run itself. The owner checks these with the first tag.
+Everything that needs Windows or a real release: the Setup installing without an administrator prompt, the installed app starting, an installed copy finding a pre-release, downloading it and restarting into it, the restart starting in the tray, and the uninstaller. The workflow has published 0.1.1 and 0.1.2.

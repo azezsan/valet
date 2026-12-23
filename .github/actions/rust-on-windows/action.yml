@@ -1,0 +1,50 @@
+name: Rust on Windows
+description: Everything a build of the workspace needs on a Windows runner, from caches where it can
+
+inputs:
+  cache:
+    description: The name of the build cache. Jobs that build the same crates the same way share one.
+    required: true
+  save:
+    description: Whether this job may save that cache. Of the jobs that share one, only one should.
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    # `LIBCLANG_PATH`: the FFmpeg bindings are generated with libclang, which
+    # the runner has as part of LLVM.
+    # `OBS_RUNTIME_CACHE`: where the recorder process's build script keeps
+    # the OBS runtime it downloads (crates/recorder/build.rs).
+    - shell: bash
+      run: |
+        echo "LIBCLANG_PATH=C:\\Program Files\\LLVM\\bin" >> "$GITHUB_ENV"
+        echo "OBS_RUNTIME_CACHE=$RUNNER_TEMP/obs-runtime" >> "$GITHUB_ENV"
+    # The scripts these jobs run use nothing but Node itself.
+    - uses: actions/setup-node@v5
+      with:
+        node-version-file: package.json
+        # setup-node would look for pnpm, to cache its store.
+        package-manager-cache: false
+    - shell: bash
+      run: rustup show
+    - uses: Swatinem/rust-cache@v2
+      with:
+        shared-key: ${{ inputs.cache }}
+        save-if: ${{ inputs.save == 'true' && github.ref == 'refs/heads/main' }}
+    - uses: actions/cache@v5
+      with:
+        path: ${{ runner.temp }}/obs-runtime
+        key: obs-runtime-${{ hashFiles('crates/recorder/src/obs_runtime.rs') }}
+    # The script holds FFmpeg's pin, so its hash is the key.
+    - uses: actions/cache@v5
+      with:
+        path: ~\AppData\Local\shadowplay-recorder\ffmpeg
+        key: ffmpeg-${{ hashFiles('scripts/ffmpeg.ts') }}
+    # `.cargo/config.toml` points the Rust build at it; the package takes its
+    # libraries from `$FFMPEG_DIR/bin` (scripts/app-package.ts).
+    - name: Fetch the pinned FFmpeg
+      shell: bash
+      run: |
+        node scripts/ffmpeg.ts
+        echo "FFMPEG_DIR=$GITHUB_WORKSPACE/.ffmpeg" >> "$GITHUB_ENV"

@@ -45,20 +45,21 @@ Rules for rewrite code:
 - **New app**: `crates/app` is Valet, the app that replaces the Tauri one (spec #21): a GPUI window with GPUI Kit controls and a `tray-icon` tray, around the same `recorder-core`. Versions and what is relied on are in `docs/apis/gpui.md`. Velopack installs and updates it (`docs/apis/velopack.md`). Both apps are built until the new one does everything the Tauri one does.
 - **Licence**: GPL-3.0-or-later (`LICENSE`), set once under `[workspace.package]` in the root `Cargo.toml` and inherited by every crate.
 - **Quality**: rustfmt, Clippy with warnings as errors, cargo-deny, Rust tests, Prettier, ESLint, svelte-check, `pnpm audit`, gitleaks.
-- **CI**: GitHub Actions runs `pnpm check` on a Windows runner for every PR and for `main`.
+- **CI**: GitHub Actions runs `pnpm check` for every PR and for `main`, split into jobs that run side by side (the parts in `scripts/check.ts`), and packs the new app as a release carries it. The required check `check` passes when every part does.
 
 Nothing is hosted. The repo is `azezsan/valet` on GitHub, owned by the `azezsan` account. It was `azezsan/shadowplay-recorder` until 2026-12-12. GitHub redirects the old name, and installed copies of the Tauri app still fetch their updates through it, so never make a new repo with that name in the account: it would take over the redirect.
 
 ## Commands
 
-- `pnpm check` verifies a change. It runs every generator, formatter, linter and test, and is what CI runs.
+- `pnpm check` verifies a change. It runs every generator, formatter, linter and test, and is what CI runs. `pnpm check <part>` runs one of CI's parts.
 - `pnpm dev` runs the app with live reload.
 - `pnpm app:dev` runs the new app, building the recorder process first. Its activity is also printed to the terminal. `pnpm app:dev --play <video>` plays a video file at start.
 - `pnpm ffmpeg` sets up the pinned FFmpeg. On macOS run it once before the first build; `pnpm check` and `pnpm app:dev` run it themselves.
 - `pnpm format` formats everything.
-- `pnpm merge <pr>` merges a PR once its checks pass and waits for `main` to go green.
+- `pnpm bump` raises the version. The first change after a release needs it, and `pnpm check` fails until it is done.
+- `pnpm merge <pr>` merges a PR once its checks pass. When `main` then holds exactly the files the checks passed on, it is done; otherwise it waits for `main` to go green.
 - `pnpm release` tags `main` with its app version, waits for the release build, and checks the published assets.
-- `pnpm app:release` does the same for the new app, with a tag of its own.
+- `pnpm app:release` does the same for the new app, with a tag of its own. It takes about a minute, because it publishes the packages CI already made and tested.
 
 ## Rules that hold everywhere
 
@@ -117,7 +118,7 @@ A local `pnpm tauri build` needs `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_
 
 An agent cuts a release when the owner asks for one.
 
-1. On a branch, bump `version` in the root `Cargo.toml`, run `cargo check` to refresh `Cargo.lock`, and merge the PR with `pnpm merge <pr>`. Skip this for a version that has never been tagged.
+1. If `v<version>` is already tagged, run `pnpm bump` on a branch and merge the PR with `pnpm merge <pr>`.
 2. Run `pnpm release`. It tags the tip of `origin/main` as `v<version>`, pushes the tag, watches `.github/workflows/release.yml`, and fails unless the release has the installer, its `.sig` and `latest.json`.
 
 The script refuses a version that is already tagged. The workflow refuses a tag that differs from the version, a commit that is not on `main`, and the placeholder updater key.
@@ -162,18 +163,17 @@ Already done; kept for a new repo or a lost key. The steps run in this order, be
 
 ### Releasing the new app
 
-Pushing a tag `app-vX.Y.Z` runs `.github/workflows/release-app.yml`: it checks the tag against the app version, builds `valet.exe`, stages it with FFmpeg's libraries, `LICENSE` and `THIRD-PARTY-NOTICES.md`, packs that with Velopack into a per-user Setup and update packages (`scripts/app-package.ts`), and publishes them as a pre-release. What Velopack does and what the project relies on is in `docs/apis/velopack.md`.
+A release publishes; it does not build. For every PR and for `main`, CI builds `valet.exe`, stages it with FFmpeg's libraries, `LICENSE` and `THIRD-PARTY-NOTICES.md`, packs that with Velopack into a per-user Setup and update packages (`scripts/app-package.ts`), and keeps them under the name of the git tree they were built from. Pushing a tag `app-vX.Y.Z` runs `.github/workflows/release-app.yml`: it checks the tag against the app version, finds the packages of the tagged commit's tree from a run of CI that passed (`scripts/tested-packages.ts`), and publishes them as a pre-release. Only when there are none, because they expired after 90 days or were packed against a release that is not the latest any more, does the workflow build and pack them itself. What Velopack does and what the project relies on is in `docs/apis/velopack.md`.
 
-To cut one, when the owner asks:
+That works because **the version on `main` is always the next release's**. The version is built into the packages, so a version bump of its own would mean testing everything once more before a release. Instead the first change after a release carries the bump (`pnpm bump`), and `pnpm check` fails on a change whose version is already released.
 
-1. Bump the version as for the Tauri app, unless `app-v<version>` has never been tagged. One bump can serve both apps: each refuses only its own tag.
-2. Run `pnpm app:release`. It tags the tip of `origin/main` as `app-v<version>`, pushes the tag, watches the workflow, and fails unless the release has the Setup, the update package for that version and `releases.win.json`, is a pre-release, is not the repository's latest release, and carries no `latest.json`.
+To cut one, when the owner asks, run `pnpm app:release`. It waits for CI on `main` if nothing has tested those files yet, tags the tip of `origin/main` as `app-v<version>`, pushes the tag, watches the workflow, and fails unless the release has the Setup, the update package for that version and `releases.win.json`, is a pre-release, is not the repository's latest release, and carries no `latest.json`.
 
-If that last check fails, the Tauri app's copies may be offered the release. Run `gh release edit app-v<version> --prerelease` at once, then find out why.
+If one of those last checks fails, the Tauri app's copies may be offered the release. Run `gh release edit app-v<version> --prerelease` at once, then find out why.
 
 If the build fails before anything is published, fix it in a PR, move the tag as for the Tauri app (`app-v<version>` in place of `v<version>`) and run `pnpm app:release` again.
 
-To undo a bad release, fix forward with a higher version: installed copies only move up. To stop it spreading meanwhile, delete the release's assets (`gh release delete-asset app-v<version> <name>`); copies that have not updated no longer find it. Do not mark it a full release, and do not move a published tag.
+To undo a bad release, fix forward: installed copies only move up, and the fix carries a higher version anyway. To stop it spreading meanwhile, delete the release's assets (`gh release delete-asset app-v<version> <name>`); copies that have not updated no longer find it. Do not mark it a full release, and do not move a published tag.
 
 The pack id in `scripts/app-package.ts` names the installed app to Windows and must never change after the first release.
 

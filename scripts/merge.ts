@@ -1,6 +1,8 @@
 // Merges a pull request the safe way: `pnpm merge <pr>`.
-// Waits for the PR's checks, squash-merges, then waits for CI on the merge
-// commit on main and fails if it does not pass.
+// Waits for the PR's checks and squash-merges. If main then holds exactly the
+// files the checks passed on, which is so whenever the PR was up to date with
+// main, it is done: CI still runs on main, and is not waited for. Otherwise it
+// waits for that run and fails if it does not pass.
 
 import { execFileSync, spawnSync } from "node:child_process";
 import process from "node:process";
@@ -26,7 +28,14 @@ run("pr", "checks", pr, "--watch", "--fail-fast");
 run("pr", "merge", pr, "--squash");
 
 const commit = read("pr", "view", pr, "--json", "mergeCommit", "--jq", ".mergeCommit.oid");
-console.log(`merged as ${commit}; waiting for CI on main`);
+const head = read("pr", "view", pr, "--json", "headRefOid", "--jq", ".headRefOid");
+const tree = (sha: string) =>
+  read("api", `repos/{owner}/{repo}/git/commits/${sha}`, "--jq", ".tree.sha");
+if (tree(commit) === tree(head)) {
+  console.log(`✓ merged as ${commit}, the very files the checks passed on`);
+  process.exit(0);
+}
+console.log(`merged as ${commit}, which no check has run on yet; waiting for CI on main`);
 
 let runId = "";
 for (let attempt = 0; attempt < 30 && !runId; attempt++) {
