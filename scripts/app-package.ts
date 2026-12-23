@@ -213,8 +213,11 @@ export function previousRelease(releases: Release[], version: string): string | 
 
 /** The same, of what is on GitHub now. */
 export function publishedBefore(version: string): string | undefined {
-  const releases = read("gh", "api", "repos/{owner}/{repo}/releases?per_page=100");
-  return previousRelease(JSON.parse(releases) as Release[], version);
+  // Only what is needed: whole, a hundred releases are more than Node reads
+  // from a program unless told otherwise.
+  const needed = "[.[] | {tag_name, draft, assets: [.assets[] | {name}]}]";
+  const list = ["api", "repos/{owner}/{repo}/releases?per_page=100", "--jq", needed];
+  return previousRelease(JSON.parse(read("gh", ...list)) as Release[], version);
 }
 
 /** Puts the full package of the release `tag` into `previous`. */
