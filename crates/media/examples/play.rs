@@ -12,20 +12,16 @@ use recorder_media::{Player, PlayerOptions, SoundOut};
 
 fn main() -> Result<(), recorder_media::Error> {
     let path = PathBuf::from(std::env::args().nth(1).expect("usage: play <video>"));
-    let sound_out = SoundOut::open()
-        .inspect_err(|e| println!("{e}; playing without sound"))
-        .ok();
+    let sound_out = SoundOut::open();
     let player = Player::open(
         &path,
         PlayerOptions {
-            sound: sound_out.as_ref().map(SoundOut::format),
+            sound: Some(sound_out.format()),
             ..PlayerOptions::default()
         },
     )?;
-    if let Some(sound_out) = &sound_out {
-        println!("sound output: {:?}", sound_out.format());
-        sound_out.play(Some(player.sound_feed()));
-    }
+    println!("sound output: {:?}", sound_out.format());
+    sound_out.play(Some(player.sound_feed()));
     player.play();
     let started = Instant::now();
     let mut last_print = 0;

@@ -1534,6 +1534,7 @@ mod tests {
                     frames_per_second: 60,
                     quality: 30,
                     top_kbps: 28_750,
+                    average_kbps: None,
                     b_frames: 2,
                     hdr: true,
                 }],

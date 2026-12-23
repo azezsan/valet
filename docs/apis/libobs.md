@@ -134,16 +134,19 @@ Read from OBS 32.1.0's source (`plugins/obs-nvenc`, `plugins/obs-ffmpeg/texture-
 | Processor | `obs_x264`           | not used             | not used            |
 
 - **Not used**: each maker's fallback that takes frames from memory (`obs_nvenc_*_soft`, `*_fallback_amf`, `obs_qsv11_*soft*`), which OBS marks internal, the old `obs_qsv11`, and OBS's processor encoders for AV1 (`ffmpeg_svt_av1`, `ffmpeg_aom_av1`).
-- **Every encoder is asked for a quality under a top bitrate**, in its maker's way:
+- **NVIDIA's encoders are given an average and a top bitrate, every other a quality under a top bitrate**, in its maker's way:
 
 | Card      | `rate_control` | The quality's name | The top bitrate's name                   | B-frames  |
 | --------- | -------------- | ------------------ | ---------------------------------------- | --------- |
-| NVIDIA    | `CQVBR`        | `target_quality`   | `max_bitrate`                            | `bf`      |
+| NVIDIA    | `VBR`          | none: `bitrate`    | `max_bitrate`                            | `bf`      |
+| — Custom  | `CQVBR`        | `target_quality`   | `max_bitrate`                            | `bf`      |
 | AMD       | `QVBR`         | `cqp`              | none: OBS sets no peak in this mode      | `bf`      |
 | Intel     | `ICQ`          | `icq_quality`      | none: the mode has none                  | `bframes` |
 | Processor | `VBR`          | `crf`              | `bitrate` (x264's "VBR" is a capped CRF) | `bf`      |
 
-- **`bitrate` is set on all four** to the top bitrate. NVIDIA ignores it under `CQVBR` (OBS sets the average to 0), and AMD and Intel ignore it in their quality modes. It is what an encoder falls back on if it refuses the rate control.
+- **Why an average on NVIDIA.** The owner's comparison with ShadowPlay (2026-12-10) was OBS Studio with `VBR` at 16,000 kbps, 24,000 at most. A level's average is two thirds of its top, which for Balanced at 1080p60 in H.264 is 16,238 and 24,357. Until 0.1.1 the recorder sent `CQVBR`, which aims for one quality and spends nothing above it: 24 for Balanced. Measured in the comparison's own clips, OBS spent its average down to 18.6 (I), 19.6 (P) and 25.5 (B) in a calm scene and 26.1 (P) and 31.5 (B) in a busy one, so calm scenes were recorded worse than what was approved. In `nvenc.c`, `VBR` sets `averageBitRate` and `vbvBufferSize` to `bitrate` and `maxBitRate` to `max_bitrate`; `CQVBR` sets the average to 0. Custom has no average: its quality is the user's own.
+- **A key frame every second**: `keyint_sec` = 1 on all four, which every one of them has. Left at 0 it is every 250 pictures, over four seconds at 60 a second, which is how far a player has to decode after a jump and how much too early a save of instant replay begins. The comparison used 2.
+- **`bitrate` is set to the top bitrate wherever there is no average.** NVIDIA ignores it under `CQVBR`, and AMD and Intel ignore it in their quality modes. It is what an encoder falls back on if it refuses the rate control.
 - **NVIDIA**: `preset` = `p5`, `multipass` = `disabled`, `lookahead` = `false`. OBS turns look-ahead on when the setting says so **or the preset's own configuration has it**, which is the case for `p6` and `p7`; so those two are never used. OBS's default for `lookahead` is whatever the card supports, so it is always set.
 - **AMD**: `pre_analysis` = `false`. `cqp` is passed to AMF as the QVBR quality level; for AV1 OBS divides it by 4. **Which way AMF's quality level runs was not confirmed**: the app sends the same number as to the others, where lower is sharper.
 - **Intel**: OBS stores bitrates as 16-bit numbers of kilobits, so the recorder never sends more than 65,000. `ICQ` is not offered before Haswell; the schema then refuses it and the encoder stays on its default (`CBR` at `bitrate`). In `CBR` and `VBR` OBS's default latency (`normal`) turns Intel's look-ahead on; `ICQ` does not.
@@ -157,6 +160,17 @@ Read from OBS 32.1.0's source (`plugins/obs-nvenc`, `plugins/obs-ffmpeg/texture-
 | AMD       | `preset`       | `quality` (OBS's own)  | `speed`     |
 | Intel     | `target_usage` | `TU4` (OBS's own)      | `TU7`       |
 | Processor | `preset`       | `veryfast` (OBS's own) | `superfast` |
+
+## Keeping up beside a game
+
+A game that takes the whole graphics card leaves OBS's few milliseconds of drawing waiting, and pictures are then lost as `lagged`. **Read** from OBS 32.1.0's source and Microsoft's pages on 2026-12-23; what a real PC grants is in the recorder's log and has not been seen.
+
+- **OBS's engine asks for the graphics card first.** When it makes its Direct3D 11 device it calls `D3DKMTSetProcessSchedulingPriorityClass` for its process, with `HIGH` when hardware-accelerated GPU scheduling is on and `REALTIME` when not, then `SetGPUThreadPriority` (`libobs-d3d11/d3d11-subsystem.cpp`, not on Intel's cards). It says `D3D11 GPU priority setup success`, or `failed (not admin?)`, and goes on either way. If the first is refused it does not try the second.
+- **It needs a privilege that only an administrator's process has**, `SeIncreaseBasePriorityPrivilege`, and it has to be switched on: OBS Studio's window does that (`load_debug_privilege` in `frontend/obs-main.cpp`), the engine alone does not. The comparison ran OBS Studio as administrator. Valet does not run as administrator, and nothing it can ask for makes up for that fully.
+- **What the recorder process asks for** (`recorder_core::platform::keep_up_beside_a_game`), before it starts the engine: that privilege, which is granted when the user runs Valet as administrator; the graphics class `ABOVE_NORMAL`, which the engine's own request replaces when that is granted (Microsoft's page does not say whether it needs the privilege); and an end to power throttling (`SetProcessInformation`, `ProcessPowerThrottling`, both `EXECUTION_SPEED` and `IGNORE_TIMER_RESOLUTION` controlled and off). Windows may otherwise put a process without a window on slow cores and ignore the 1 ms timer that `obs.dll` asks for as it loads (`timeBeginPeriod(1)`), on which the pace of the pictures rests.
+- **After the engine is up** it asks for `SetGPUThreadPriority(7)`, the highest relative one, on the engine's device (`gs_get_device_obj`), unless the engine has set its own.
+- **The process runs above normal priority** while a graphics card's encoder records, and at normal while the processor's does: x264's threads would take the processor from the game.
+- **What the log says**, once per start: three lines ending in `: yes` or `: no (<why>)`, then `the recorder's standing: graphics class <n> of 5 (2 is normal), device priority <n>`. A class of 4 or 5 is what the comparison had.
 
 ## Frame counters
 
@@ -265,7 +279,8 @@ Read from OBS 32.1.0's source (`libobs/obs-output.c`, `libobs/obs-output.h`) and
 - How long a real stop takes. The app waits 40 s for the answer, then ends the recorder process and keeps the fragments.
 - Whether GitHub's Windows runner can start Direct3D 11 for OBS, record its desktop, or encode.
 - Whether the setting names and values under "Video encoders" are accepted by real encoders. The recorder's log says for each: `<encoder>: <name> = <value>` when taken, `has no setting` or `refused` when not.
-- What a quality level averages in real play. The top bitrate is a ceiling; the comparison's 16 Mbps at 1080p60 should fall under Balanced's 24 Mbps, and only a recorded match can say where.
+- What a quality level averages in real play on AMD's and Intel's cards and for Custom, where the top bitrate is only a ceiling. On NVIDIA's a level should average two thirds of its top: `ffprobe` of a recorded match at Balanced and 1080p60 should say about 16 Mbps.
+- What Windows grants under "Keeping up beside a game", with and without administrator rights, and how much of the lag it takes away.
 - Whether `reset_video` to a smaller output size or another frame rate between recordings works with the scene and the encoders already made.
 - How long OBS takes to come up on a real PC. The app waits 30 s.
 - Whether the frame counters under "Frame counters" read as described, and whether each lighter setting under "Video encoders" is taken (the log says `<encoder>: preset = "p3"` or `refused`).

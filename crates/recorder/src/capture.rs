@@ -190,6 +190,11 @@ impl Obs {
     /// Starts OBS's engine from the OBS runtime beside the exe and builds
     /// the scene every recording is of.
     pub fn start_engine() -> Result<Self, String> {
+        // Before the engine, which asks for the graphics card's highest
+        // class as it starts.
+        for answer in platform::keep_up_beside_a_game() {
+            log::info!("{answer}");
+        }
         // The builder starts from the main screen's size in real pixels.
         let native = ObsVideoInfoBuilder::new().build();
         let size = (native.get_base_width(), native.get_base_height());
@@ -206,6 +211,8 @@ impl Obs {
             ))
             .set_video_info(video_info(encoded, None));
         let mut context = startup.start().map_err(explain("OBS did not start"))?;
+
+        raise_graphics_device(&context);
 
         let mut scene = context
             .scene("recording", Some(0))
@@ -373,6 +380,12 @@ impl Obs {
         }
         let index = self.pipeline(kind, capabilities)?;
         self.set_up_encoder(index, attempt)?;
+        // The processor's encoder takes many threads for long, which the
+        // game needs. With a card's encoder the process does very little,
+        // and must do it on time.
+        if let Err(e) = platform::above_normal(is_hardware(&attempt.encoder)) {
+            log::warn!("the recorder's priority could not be changed: {e}");
+        }
         Ok(index)
     }
 
@@ -1190,6 +1203,24 @@ impl Picture {
             return still_of(app.item.inner_source());
         }
         still_of(self.screen.inner_source())
+    }
+}
+
+/// Puts the engine's work on the graphics card before other programs', as
+/// far as Windows allows, and says in the log how far that is.
+fn raise_graphics_device(context: &ObsContext) {
+    let answer = run_with_obs!(context.runtime(), move || unsafe {
+        // SAFETY: OBS's video is set up, and the device is its own for as
+        // long as the engine runs. The graphics context is left again.
+        sys::obs_enter_graphics();
+        let answer = platform::raise_graphics_device(sys::gs_get_device_obj());
+        sys::obs_leave_graphics();
+        answer
+    });
+    match answer {
+        Ok(Ok(standing)) => log::info!("the recorder's standing: {standing}"),
+        Ok(Err(e)) => log::warn!("the graphics card was not asked to take the recorder first: {e}"),
+        Err(e) => log::warn!("OBS could not be asked for its graphics device: {e}"),
     }
 }
 

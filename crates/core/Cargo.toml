@@ -78,6 +78,11 @@ windows = { version = "0.62", features = [
   "Win32_Security_Cryptography",
   "Win32_System_IO",
   "Win32_System_Ioctl",
+  # The recorder process kept ahead of a busy game
+  # (`platform::keep_up_beside_a_game`).
+  "Wdk_Graphics_Direct3D",
+  "Win32_Graphics_Dxgi",
+  "Win32_Security",
   # FFmpeg's Media Foundation encoders, kept from shutting it down
   # (`platform::hold_media_foundation`).
   "Win32_Media_MediaFoundation",

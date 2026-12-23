@@ -288,3 +288,60 @@ fn an_hlg_picture_keeps_its_signal_and_says_which() {
         assert!(colour.abs_diff(766) <= 8, "{red} {green} {blue}");
     }
 }
+
+// ---- Colours as the file has them ----
+
+/// The colour (red, green, blue) in the middle of a picture.
+fn middle(picture: &Picture) -> [u8; 3] {
+    let at = ((picture.height / 2 * picture.width + picture.width / 2) * 4) as usize;
+    let pixel = &picture.bgra[at..at + 4];
+    [pixel[2], pixel[1], pixel[0]]
+}
+
+#[test]
+fn a_recording_s_colours_are_read_the_way_they_were_written() {
+    use recorder_media::testing::TestPicture;
+
+    let colour = [40, 160, 60];
+    for labelled_colours in [true, false] {
+        let video = TestVideo {
+            labelled_colours,
+            shows: TestPicture::Flat(colour),
+            ..TestVideo::new(TestCodec::H264)
+        };
+        for (hardware, keep_planes) in [(true, false), (false, false), (true, true), (false, true)]
+        {
+            let options = DecodeOptions {
+                hardware,
+                keep_planes,
+                ..DecodeOptions::default()
+            };
+            let (mut decoder, _file) = decoder(&video, options);
+
+            let picture = next_picture(&mut decoder).unwrap();
+
+            assert_eq!(picture.planes.is_some(), keep_planes);
+            let shown = middle(&picture.in_bgra());
+            assert!(
+                (0..3).all(|i| shown[i].abs_diff(colour[i]) <= 3),
+                "labelled {labelled_colours}, hardware {hardware}: {shown:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_much_wider_video_is_made_smaller_before_the_renderer_gets_it() {
+    let options = DecodeOptions {
+        keep_planes: true,
+        max_width: 100,
+        ..DecodeOptions::default()
+    };
+    let (mut decoder, _file) = decoder(&TestVideo::new(TestCodec::H264), options);
+
+    let picture = next_picture(&mut decoder).unwrap();
+
+    assert_eq!((picture.width, picture.height), (100, 74));
+    assert!(picture.planes.is_none());
+    assert!(shows(&picture, COLOURS[0]));
+}

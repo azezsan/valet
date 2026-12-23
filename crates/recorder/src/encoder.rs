@@ -3,11 +3,14 @@
 //! applies them. Which encoder is tried, and in what order, is the app's
 //! plan (`recorder_core::encoders`).
 //!
-//! Every encoder is asked to aim for a quality and stay under a top
-//! bitrate, in whatever way its maker offers that. The quality value
-//! arrives on AV1's scale (0 to 63) and is brought onto the encoder's own. The names and values
-//! are OBS 32.1.0's, read from its source; `docs/apis/libobs.md` records
-//! them and what has not met a real card.
+//! NVIDIA's encoders are asked to spend an average bitrate and stay under a
+//! top one, which is how the owner's comparison with ShadowPlay recorded.
+//! With no average (Custom), and on every other card, an encoder is asked
+//! to aim for a quality under the top bitrate, in whatever way its maker
+//! offers that. The quality value arrives on AV1's scale (0 to 63) and is
+//! brought onto the encoder's own. Every encoder writes a key frame each
+//! second. The names and values are OBS 32.1.0's, read from its source;
+//! `docs/apis/libobs.md` records them and what has not met a real card.
 
 use recorder_core::encoders::{Card, card, codec};
 use recorder_core::quality::{Codec, Quality, Screen};
@@ -18,6 +21,11 @@ use recorder_core::recorder_process::protocol::Attempt;
 /// never used: they turn look-ahead on whatever the look-ahead setting
 /// says, and look-ahead made RTX 30 cards skip most frames.
 pub const NVIDIA_PRESET: &str = "p5";
+/// How often a recording has a key frame, in seconds: how far a player that
+/// skips has to decode, and how close to the time asked for a save of
+/// instant replay and a cut without re-encoding can begin. OBS's own choice
+/// is every 250 pictures, four seconds.
+pub const KEY_FRAME_EVERY: i64 = 1;
 /// The ends of the two scales encoders count quality on. The levels'
 /// quality values are on the first, AV1's; H.264, HEVC, Intel's quality
 /// mode and x264 use the second.
@@ -50,18 +58,31 @@ pub fn settings(attempt: &Attempt) -> Vec<(&'static str, Value)> {
     let top = Value::Number(i64::from(attempt.top_kbps));
     let b_frames = Value::Number(i64::from(attempt.b_frames));
     let mut settings = match on {
-        // Constant quality under a top bitrate. A single pass and no
-        // look-ahead, as in the comparison.
-        Some(Card::Nvidia) => vec![
-            ("rate_control", Value::Text("CQVBR")),
-            ("target_quality", quality),
-            ("max_bitrate", top.clone()),
-            ("bitrate", top),
-            ("preset", Value::Text(NVIDIA_PRESET)),
-            ("multipass", Value::Text("disabled")),
-            ("lookahead", Value::Flag(false)),
-            ("bf", b_frames),
-        ],
+        // A single pass and no look-ahead, as in the comparison.
+        Some(Card::Nvidia) => {
+            // Aiming for a quality spends little on a calm scene, which is
+            // where the comparison looked better: it spent its average on
+            // every scene.
+            let mut rate = match attempt.average_kbps {
+                Some(average) => vec![
+                    ("rate_control", Value::Text("VBR")),
+                    ("bitrate", Value::Number(i64::from(average))),
+                ],
+                None => vec![
+                    ("rate_control", Value::Text("CQVBR")),
+                    ("target_quality", quality),
+                    ("bitrate", top.clone()),
+                ],
+            };
+            rate.extend([
+                ("max_bitrate", top),
+                ("preset", Value::Text(NVIDIA_PRESET)),
+                ("multipass", Value::Text("disabled")),
+                ("lookahead", Value::Flag(false)),
+                ("bf", b_frames),
+            ]);
+            rate
+        }
         // AMD's quality mode. OBS gives it no top bitrate; the bitrate is
         // set for the day it does. Pre-analysis is AMD's look-ahead.
         Some(Card::Amd) => vec![
@@ -91,6 +112,7 @@ pub fn settings(attempt: &Attempt) -> Vec<(&'static str, Value)> {
             ("bf", b_frames),
         ],
     };
+    settings.push(("keyint_sec", Value::Number(KEY_FRAME_EVERY)));
     // HDR (#88). NVIDIA's and Intel's HEVC encoders have a profile for ten
     // bits. OBS forces it for a ten-bit picture anyway; naming it keeps
     // the encoder's log free of that warning. AMD's HEVC and every AV1
@@ -224,6 +246,7 @@ mod tests {
             frames_per_second: 60,
             quality: 30,
             top_kbps: 24_357,
+            average_kbps: None,
             b_frames,
             hdr: false,
         }
@@ -244,20 +267,66 @@ mod tests {
     ];
 
     #[test]
-    fn nvidia_aims_for_the_quality_under_the_top_bitrate() {
+    fn nvidia_aims_for_the_quality_when_there_is_no_average() {
         assert_eq!(
             settings(&attempt(NVIDIA[0], 2)),
             [
                 ("rate_control", Value::Text("CQVBR")),
                 ("target_quality", Value::Number(24)),
-                ("max_bitrate", Value::Number(24_357)),
                 ("bitrate", Value::Number(24_357)),
+                ("max_bitrate", Value::Number(24_357)),
                 ("preset", Value::Text("p5")),
                 ("multipass", Value::Text("disabled")),
                 ("lookahead", Value::Flag(false)),
                 ("bf", Value::Number(2)),
+                ("keyint_sec", Value::Number(1)),
             ]
         );
+    }
+
+    /// The owner's comparison with ShadowPlay (2026-12-10) was OBS at
+    /// 1080p60 with NVIDIA's H.264, VBR at 16,000 kbps with 24,000 at most,
+    /// P5, one pass, no look-ahead and 2 B-frames.
+    #[test]
+    fn a_new_install_on_nvidia_records_the_way_the_comparison_did() {
+        let plan = default_plan(1920, 1080, &[NVIDIA[0].to_string()]);
+        assert_eq!(
+            settings(&plan[0]),
+            [
+                ("rate_control", Value::Text("VBR")),
+                ("bitrate", Value::Number(16_238)),
+                ("max_bitrate", Value::Number(24_357)),
+                ("preset", Value::Text("p5")),
+                ("multipass", Value::Text("disabled")),
+                ("lookahead", Value::Flag(false)),
+                ("bf", Value::Number(2)),
+                ("keyint_sec", Value::Number(1)),
+            ]
+        );
+    }
+
+    #[test]
+    fn only_nvidia_s_encoders_are_given_the_average() {
+        for encoder in ["h264_texture_amf", "obs_qsv11_v2", "obs_x264"] {
+            let without = attempt(encoder, 2);
+            let with = Attempt {
+                average_kbps: Some(16_238),
+                ..without.clone()
+            };
+            assert_eq!(settings(&with), settings(&without), "{encoder}");
+        }
+    }
+
+    #[test]
+    fn every_encoder_writes_a_key_frame_each_second() {
+        let others = ["h265_texture_amf", "obs_qsv11_av1", "obs_x264"];
+        for encoder in NVIDIA.into_iter().chain(others) {
+            assert_eq!(
+                setting(&settings(&attempt(encoder, 2)), "keyint_sec"),
+                Some(Value::Number(1)),
+                "{encoder}"
+            );
+        }
     }
 
     #[test]

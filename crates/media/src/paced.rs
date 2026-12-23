@@ -566,6 +566,7 @@ impl Player {
                 sound_track: 0,
                 hardware: options.hardware,
                 keep_hdr: options.keep_hdr,
+                keep_planes: options.keep_planes,
             },
             pieces,
         )?;

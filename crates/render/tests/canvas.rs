@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{bars, colour_at, first_picture, flat, looks_like, renderer};
+use common::{bars, colour_at, first_picture, first_picture_by_ffmpeg, flat, looks_like, renderer};
 use recorder_media::HdrSignal;
 use recorder_media::testing::{TestCodec, TestPicture, TestVideo};
 use recorder_render::Size;
@@ -14,7 +14,7 @@ fn close(a: [u8; 3], b: [u8; 3], by: u8) -> bool {
 #[test]
 fn a_normal_picture_drawn_at_its_own_size_is_unchanged() {
     let file = bars(false);
-    let picture = first_picture(&file);
+    let picture = first_picture_by_ffmpeg(&file);
 
     let frame = renderer()
         .canvas()
@@ -132,7 +132,7 @@ fn hdr_frame(colour: [u8; 3]) -> [u8; 3] {
         ..TestVideo::new(TestCodec::Hevc)
     }
     .make();
-    let picture = first_picture(&file);
+    let picture = first_picture_by_ffmpeg(&file);
     assert_eq!(picture.hdr, Some(HdrSignal::Pq));
     let frame = renderer()
         .canvas()
@@ -187,7 +187,7 @@ fn an_hdr_colour_keeps_its_hue() {
 #[test]
 fn an_hdr_picture_is_brought_down_to_normal_brightness() {
     let file = bars(true);
-    let picture = first_picture(&file);
+    let picture = first_picture_by_ffmpeg(&file);
     assert_eq!(picture.hdr, Some(HdrSignal::Pq));
 
     let frame = renderer()
@@ -212,7 +212,7 @@ fn hlg_frame(colour: [u8; 3]) -> [u8; 3] {
         ..TestVideo::new(TestCodec::Hevc)
     }
     .make();
-    let picture = first_picture(&file);
+    let picture = first_picture_by_ffmpeg(&file);
     assert_eq!(picture.hdr, Some(HdrSignal::Hlg));
     let frame = renderer()
         .canvas()
@@ -245,4 +245,70 @@ fn hlg_light_below_the_knee_is_as_bright_as_it_was() {
 fn the_brightest_hlg_light_is_white_and_black_stays_black() {
     assert!(close(hlg_frame([255, 255, 255]), [255, 255, 255], 2));
     assert!(close(hlg_frame([0, 0, 0]), [0, 0, 0], 2));
+}
+
+// ---- Pictures as the video holds them ----
+
+#[test]
+fn a_picture_as_the_video_holds_it_is_drawn_as_its_colours_are() {
+    for labelled_colours in [true, false] {
+        for (width, height) in [(320, 240), (322, 182)] {
+            let file = TestVideo {
+                labelled_colours,
+                width,
+                height,
+                shows: TestPicture::Bars,
+                seconds: 1,
+                sound_tracks: 0,
+                ..TestVideo::new(TestCodec::H264)
+            }
+            .make();
+            let made_by_ffmpeg = first_picture_by_ffmpeg(&file);
+            let held = first_picture(&file);
+            assert!(held.planes.is_some() && held.bgra.is_empty());
+
+            let frame = renderer()
+                .canvas()
+                .draw(&held, Size::new(width, height))
+                .unwrap();
+
+            // Only the edges between the bars differ, by how the colour
+            // between two pixels is blended.
+            let apart = |by: u8| {
+                let pairs = frame.bgra.iter().zip(&made_by_ffmpeg.bgra);
+                pairs.filter(|(a, b)| a.abs_diff(**b) > by).count()
+            };
+            let share = apart(3) as f64 / frame.bgra.len() as f64;
+            assert!(
+                share < 0.06,
+                "{width}x{height}, labelled {labelled_colours}: {share:.3} of the bytes differ"
+            );
+        }
+    }
+}
+
+#[test]
+fn one_canvas_draws_pictures_of_both_kinds_in_turn() {
+    let video = |colour| {
+        let video = TestVideo {
+            shows: TestPicture::Flat(colour),
+            sound_tracks: 0,
+            ..TestVideo::new(TestCodec::H264)
+        };
+        video.make()
+    };
+    let (red, green) = (video([200, 30, 30]), video([30, 200, 30]));
+    let mut canvas = renderer().canvas();
+    let mut middle = |picture: &recorder_media::Picture| {
+        colour_at(&canvas.draw(picture, Size::new(160, 120)).unwrap(), 80, 60)
+    };
+
+    assert!(close(middle(&first_picture(&red)), [200, 30, 30], 4));
+    assert!(close(
+        middle(&first_picture_by_ffmpeg(&green)),
+        [30, 200, 30],
+        4
+    ));
+    assert!(close(middle(&first_picture(&red)), [200, 30, 30], 4));
+    assert!(close(middle(&first_picture(&green)), [30, 200, 30], 4));
 }

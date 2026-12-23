@@ -94,7 +94,7 @@ fn finished_by(
                     failed = true;
                 }
                 if picture.hdr.is_none() {
-                    return picture;
+                    return picture.in_bgra();
                 }
                 // A kept HDR signal is nothing the window can show.
                 Picture {
@@ -114,6 +114,7 @@ fn player_of(video: &Path, options: PlayerOptions, room: &Room) -> Result<Player
         Some(renderer) => {
             let options = PlayerOptions {
                 keep_hdr: true,
+                keep_planes: true,
                 ..options
             };
             Player::open_through(video, options, drawn_by(&renderer, room.clone()))
@@ -129,6 +130,7 @@ fn follower_of(video: &Path, options: PlayerOptions, room: &Room) -> Result<Play
         Some(renderer) => {
             let options = PlayerOptions {
                 keep_hdr: true,
+                keep_planes: true,
                 ..options
             };
             Player::follow(video, options, drawn_by(&renderer, room.clone()))
@@ -310,6 +312,7 @@ impl Playback {
         let options = PlayerOptions {
             sound: sound::format(cx),
             keep_hdr: renderer.is_some(),
+            keep_planes: renderer.is_some(),
             ..PlayerOptions::default()
         };
         let finish = match &renderer {

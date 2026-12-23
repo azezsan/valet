@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use recorder_media::copy::{self, CopySound, ENCODERS, Outcome, Part, Recipe};
-use recorder_media::testing::{COLOURS, TestCodec, TestVideo};
+use recorder_media::testing::{COLOURS, TestCodec, TestPicture, TestVideo};
 use recorder_media::{Codec, DecodeOptions, Decoded, Facts, Picture};
 
 /// A folder for one test's copies, deleted when dropped.
@@ -123,6 +123,50 @@ fn small(sound: CopySound) -> Recipe {
         video_bits: 200_000,
         sound,
         on_the_processor: false,
+    }
+}
+
+#[test]
+fn a_re_encoded_copy_keeps_the_recording_s_colours() {
+    let folder = Folder::new("colours");
+    let colour = [40, 160, 60];
+    let video = TestVideo {
+        labelled_colours: true,
+        shows: TestPicture::Flat(colour),
+        width: 1280,
+        height: 720,
+        ..TestVideo::new(TestCodec::H264)
+    }
+    .make();
+    // As large as the recording, and so small that a player would guess
+    // other colours for it.
+    for (width, height) in [(1280, 720), (320, 180)] {
+        let to = folder.file(&format!("{width}.mp4"));
+        let recipe = Recipe {
+            width,
+            height,
+            video_bits: 2_000_000,
+            ..small(CopySound::Silent)
+        };
+
+        copy::encode(
+            video.path(),
+            part(0., 1.),
+            &recipe,
+            &to,
+            &mut |_| {},
+            &never(),
+        )
+        .unwrap();
+
+        let picture = &pictures(&to)[5];
+        let middle = ((picture.height / 2 * picture.width + picture.width / 2) * 4) as usize;
+        let shown = &picture.bgra[middle..middle + 3];
+        let [r, g, b] = colour;
+        assert!(
+            shown.iter().zip([b, g, r]).all(|(a, b)| a.abs_diff(b) <= 4),
+            "{width}x{height}: {shown:?}"
+        );
     }
 }
 
@@ -468,6 +512,7 @@ fn a_copy_s_pictures_go_through_the_finish_with_their_hdr_signal_kept() {
         Picture {
             bgra: [0, 0, 255, 255].repeat((picture.width * picture.height) as usize),
             hdr: None,
+            planes: None,
             ..picture
         }
     };

@@ -409,6 +409,7 @@ fn read(path: &Path) -> Result<Picture, String> {
         height,
         bgra,
         hdr: None,
+        planes: None,
     })
 }
 

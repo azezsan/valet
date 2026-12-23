@@ -1,7 +1,8 @@
 //! Playing a video: which picture belongs on screen right now.
 //!
 //! A player decodes on its own thread into two short queues, pictures and
-//! sound. The sound device pulls samples through a [`SoundFeed`], and the
+//! sound. A second thread draws the pictures ([`PictureFinish`]), so that
+//! the time that takes is not taken from the sound. The sound device pulls samples through a [`SoundFeed`], and the
 //! samples it has pulled are the clock: the sound clock is the master. The
 //! window asks [`Player::take_picture`] once per refresh and gets the
 //! newest picture that is due by that clock; pictures it came too late for
@@ -10,6 +11,11 @@
 //!
 //! The queues are what keep memory flat: the decoder waits while they are
 //! full, and a picture leaves the player the moment it is taken.
+//!
+//! The sound never waits for the pictures. A window that is not drawn, as
+//! when it is minimised or behind a game, takes none, and the ones the
+//! clock has passed then leave by themselves. A PC too busy to draw every
+//! picture in time draws the ones it can and leaves the rest out.
 //!
 //! Playback can run faster or slower than the video was made
 //! ([`Player::set_speed`]): the clock then moves that much faster than the
@@ -32,13 +38,16 @@ use crate::{
 };
 
 /// Pictures decoded ahead of the clock before the decoder rests.
-const PICTURES_AHEAD: usize = 4;
+const PICTURES_AHEAD: usize = 6;
+/// How many of them are drawn ahead of the clock.
+const DRAWN_AHEAD: usize = 6;
 /// Sound decoded ahead of the clock before the decoder rests.
 const SOUND_AHEAD: Duration = Duration::from_millis(200);
 /// The decoder rests at this many waiting pictures even if sound is still
-/// short, so a file that stores its sound far from its pictures cannot
-/// fill memory. At 1920 by 1080 a picture is 8 MB.
-const MOST_PICTURES: usize = 8;
+/// short, so a file whose sound has a hole cannot fill memory. At 1920 by
+/// 1080 a picture is 8 MB. At 60 pictures a second it is a little more
+/// than [`SOUND_AHEAD`].
+const MOST_PICTURES: usize = 16;
 /// And at this much waiting sound, for the same reason.
 const MOST_SOUND: Duration = Duration::from_secs(3);
 /// A gap in a sound track shorter than this is filled with silence so the
@@ -53,6 +62,10 @@ const SOUND_SLACK: Duration = Duration::from_millis(5);
 /// Look back (#89): how often a player that follows a recording in
 /// progress looks for what was written since.
 const LOOK_EVERY: Duration = Duration::from_millis(100);
+/// While the decoder is behind the clock it leaves pictures out, but never
+/// for longer than this: a PC too slow for the video still shows that it
+/// plays.
+const LONGEST_STANDSTILL: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlayerOptions {
@@ -67,6 +80,9 @@ pub struct PlayerOptions {
     /// [`DecodeOptions::keep_hdr`] says. For a player whose pictures go
     /// through the renderer.
     pub keep_hdr: bool,
+    /// Whether pictures may be left as the video holds them, as
+    /// [`DecodeOptions::keep_planes`] says. For the same players.
+    pub keep_planes: bool,
     /// Which of the file's sound tracks is heard, counting from zero. A
     /// track the file does not have plays as silence.
     pub sound_track: usize,
@@ -79,14 +95,15 @@ impl Default for PlayerOptions {
             max_width: MAX_PICTURE_WIDTH,
             hardware: true,
             keep_hdr: false,
+            keep_planes: false,
             sound_track: 0,
         }
     }
 }
 
 /// What a player does to each decoded picture before the picture waits its
-/// turn: the renderer's place in playback. It runs on the decoder thread,
-/// so the window never waits for it. The picture it returns keeps the times
+/// turn: the renderer's place in playback. It runs on a thread of the
+/// player's own, so neither the window nor the sound waits for it. The picture it returns keeps the times
 /// of the one it was given.
 pub type PictureFinish = Box<dyn FnMut(Picture) -> Picture + Send>;
 
@@ -114,7 +131,7 @@ pub struct Readout {
 pub struct Player {
     shared: Arc<Shared>,
     facts: Facts,
-    decoder_thread: Option<JoinHandle<()>>,
+    threads: Vec<JoinHandle<()>>,
 }
 
 /// What a sound device needs from a player: its samples.
@@ -123,7 +140,8 @@ pub struct SoundFeed(Arc<Shared>);
 
 struct Shared {
     state: Mutex<State>,
-    /// Wakes the decoder thread: room in a queue, a seek, or the end.
+    /// Wakes the player's threads: room in a queue, a picture to draw, a
+    /// seek, or the end.
     changed: Condvar,
     /// The video's length in microseconds. It only changes for a recording
     /// in progress, which grows.
@@ -140,6 +158,11 @@ struct Shared {
 }
 
 struct State {
+    /// Decoded and not yet drawn.
+    undrawn: VecDeque<Picture>,
+    /// The generation of the picture being drawn, if one is.
+    drawing: Option<u64>,
+    /// Drawn and waiting for the window.
     pictures: VecDeque<Picture>,
     /// Interleaved samples waiting for the device.
     sound: VecDeque<f32>,
@@ -175,6 +198,24 @@ struct State {
     /// How far into the sound queue's first frame the device has read, as
     /// a fraction of a frame. Only speeds other than 1 leave one.
     sound_phase: f64,
+}
+
+impl State {
+    /// Whether pictures are still on their way to the window's queue.
+    fn more_to_draw(&self) -> bool {
+        !self.undrawn.is_empty() || self.drawing == Some(self.generation)
+    }
+
+    /// Whether everything there is was decoded and drawn, and the window
+    /// has taken all of it.
+    fn drained(&self) -> bool {
+        self.decoded_to_the_end && self.pictures.is_empty() && !self.more_to_draw()
+    }
+
+    /// How many pictures are decoded, drawn or not.
+    fn decoded(&self) -> usize {
+        self.undrawn.len() + self.pictures.len()
+    }
 }
 
 /// A position that stands still, or runs with time from a known instant.
@@ -239,6 +280,7 @@ impl Player {
             sound_track: options.sound_track,
             hardware: options.hardware,
             keep_hdr: options.keep_hdr,
+            keep_planes: options.keep_planes,
         })?;
         Self::open_over(Box::new(decoder), facts, sound, finish)
     }
@@ -273,6 +315,7 @@ impl Player {
                 sound_track: 0,
                 hardware: options.hardware,
                 keep_hdr: options.keep_hdr,
+                keep_planes: options.keep_planes,
             },
         )?;
         let facts = decoder.facts();
@@ -290,6 +333,8 @@ impl Player {
         let has_picture = facts.picture.is_some();
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
+                undrawn: VecDeque::new(),
+                drawing: None,
                 pictures: VecDeque::new(),
                 sound: VecDeque::new(),
                 sound_at: Duration::ZERO,
@@ -324,18 +369,27 @@ impl Player {
                 .unwrap_or(UNKNOWN_FRAME_TIME),
             sound,
         });
-        let decoder_thread = std::thread::Builder::new()
-            .name("video decoder".into())
-            .spawn({
-                let shared = shared.clone();
-                move || shared.decode(decoder, finish)
-            })
-            .map_err(|e| Error::new("could not start the decoder thread", e))?;
-        Ok(Self {
+        // Made first, so that a thread already running is stopped if the
+        // next cannot be started.
+        let mut player = Self {
             shared,
             facts,
-            decoder_thread: Some(decoder_thread),
-        })
+            threads: Vec::new(),
+        };
+        let shared = player.shared.clone();
+        player.start("video decoder", move || shared.decode(decoder))?;
+        let shared = player.shared.clone();
+        player.start("video pictures", move || shared.draw(finish))?;
+        Ok(player)
+    }
+
+    fn start(&mut self, name: &str, work: impl FnOnce() + Send + 'static) -> Result<(), Error> {
+        let thread = std::thread::Builder::new()
+            .name(name.into())
+            .spawn(work)
+            .map_err(|e| Error::new("could not start the player's threads", e))?;
+        self.threads.push(thread);
+        Ok(())
     }
 
     pub fn facts(&self) -> &Facts {
@@ -414,7 +468,7 @@ impl Player {
                         self.shared.move_to(&mut state, next);
                         state.first_due = true;
                     }
-                    None if state.decoded_to_the_end => {}
+                    None if state.drained() => {}
                     None => {
                         let from = state.shown_at.unwrap_or(position);
                         self.shared.seek(&mut state, from + frame * 3 / 2);
@@ -574,7 +628,7 @@ impl Drop for Player {
     fn drop(&mut self) {
         self.shared.lock().stop = true;
         self.shared.changed.notify_all();
-        if let Some(thread) = self.decoder_thread.take() {
+        for thread in self.threads.drain(..) {
             let _ = thread.join();
         }
     }
@@ -651,7 +705,7 @@ impl SoundFeed {
         // Silence counts as heard when no more sound is coming for now:
         // past the end of the sound track, or in a hole in it. Otherwise
         // the queue is only short for a moment and the clock waits.
-        let hole = state.decoded_to_the_end || state.pictures.len() >= MOST_PICTURES;
+        let hole = state.decoded_to_the_end || state.decoded() >= MOST_PICTURES;
         let heard = if filled < wanted && hole {
             used + ((wanted - filled) as f64 * speed) as usize
         } else {
@@ -670,6 +724,7 @@ impl SoundFeed {
             rate: state.speed,
         };
         state.sound_at += time;
+        shared.leave_out_late(&mut state, now);
         shared.changed.notify_all();
     }
 }
@@ -687,7 +742,7 @@ impl Shared {
     /// first picture that will never come, and ends playback at the end.
     fn settled(&self, now: Instant) -> MutexGuard<'_, State> {
         let mut state = self.lock();
-        let drained = state.decoded_to_the_end && state.pictures.is_empty();
+        let drained = state.drained();
         if state.first_due && drained {
             state.first_due = false;
         }
@@ -699,6 +754,7 @@ impl Shared {
             && !drained
             && state.playing
             && state.pictures.is_empty()
+            && !state.more_to_draw()
             && state.sound.is_empty()
             && state.clock.position(now) >= length
         {
@@ -721,7 +777,7 @@ impl Shared {
     /// Whether playback is held until the decoder has the first picture
     /// after opening or seeking, so sound and picture start together.
     fn waiting_for_first_picture(&self, state: &State) -> bool {
-        state.first_due && state.pictures.is_empty() && !state.decoded_to_the_end
+        state.first_due && state.pictures.is_empty() && !state.drained()
     }
 
     /// Without sound the clock is the time that passes: this starts it
@@ -749,6 +805,7 @@ impl Shared {
         let to = to.min(self.length());
         state.generation += 1;
         state.seek = Some(to);
+        state.undrawn.clear();
         state.pictures.clear();
         state.sound.clear();
         state.sound_at = to;
@@ -780,6 +837,37 @@ impl Shared {
         self.changed.notify_all();
     }
 
+    /// Takes out the pictures the clock has passed that a later one has
+    /// already replaced. The window does so with the drawn ones whenever
+    /// it is drawn; this is for when it is not, so that they do not hold
+    /// up the decoder and with it the sound, and for the ones that would
+    /// be drawn for nothing.
+    fn leave_out_late(&self, state: &mut State, now: Instant) {
+        if !state.playing {
+            return;
+        }
+        let position = state.clock.position(now);
+        let mut left_out = 0;
+        for queue in [&mut state.pictures, &mut state.undrawn] {
+            while queue.get(1).is_some_and(|next| next.at <= position) {
+                queue.pop_front();
+                left_out += 1;
+            }
+        }
+        state.dropped += left_out;
+    }
+
+    /// The time before which a picture decoded now would come too late to
+    /// be shown, if the decoder is behind the clock. `kept` is when it
+    /// last made one to show.
+    fn too_late_before(&self, state: &State, kept: Instant) -> Option<Duration> {
+        let now = Instant::now();
+        let behind =
+            state.playing && !state.first_due && state.pictures.is_empty() && !state.more_to_draw();
+        (behind && now.saturating_duration_since(kept) < LONGEST_STANDSTILL)
+            .then(|| state.clock.position(now))
+    }
+
     /// Whether the decoder should rest: enough is waiting to be shown and
     /// heard.
     fn full(&self, state: &State) -> bool {
@@ -787,22 +875,24 @@ impl Shared {
             let frames = state.sound.len() / usize::from(format.channels).max(1);
             frames_time(frames, format.sample_rate)
         });
-        let enough_pictures = !self.has_picture || state.pictures.len() >= PICTURES_AHEAD;
+        let enough_pictures = !self.has_picture || state.decoded() >= PICTURES_AHEAD;
         let enough_sound = sound_waiting.is_none_or(|waiting| waiting >= SOUND_AHEAD);
         (enough_pictures && enough_sound)
-            || state.pictures.len() >= MOST_PICTURES
+            || state.decoded() >= MOST_PICTURES
             || sound_waiting.is_some_and(|waiting| waiting >= MOST_SOUND)
     }
 
     /// The decoder thread: keeps the queues topped up until the player is
     /// dropped.
-    fn decode(&self, mut decoder: Box<dyn Decoding>, mut finish: PictureFinish) {
+    fn decode(&self, mut decoder: Box<dyn Decoding>) {
         let mut generation = 0;
         // Where the last seek went, until a picture comes from there.
         let mut sought: Option<Duration> = None;
         let mut reach = self.frame_time;
+        // When a picture was last decoded for the window.
+        let mut kept = Instant::now();
         loop {
-            {
+            let too_late = {
                 let mut state = self.lock();
                 while !state.stop
                     && state.seek.is_none()
@@ -838,26 +928,23 @@ impl Shared {
                     }
                     continue;
                 }
-            }
-            let decoded = match decoder.next() {
-                Ok(Some(Decoded::Picture(picture))) => {
-                    let (at, starts) = (picture.at, picture.starts);
-                    let mut finished = finish(picture);
-                    (finished.at, finished.starts) = (at, starts);
-                    Ok(Some(Decoded::Picture(finished)))
-                }
-                other => other,
+                self.too_late_before(&state, kept)
             };
+            let left_out = decoder.pass_over(too_late.unwrap_or_default());
+            let decoded = decoder.next();
             let mut state = self.lock();
             if state.generation != generation {
                 // A seek came while this was being decoded.
                 continue;
             }
+            state.dropped += left_out;
             match decoded {
                 Ok(Some(Decoded::Picture(picture))) => {
                     sought = None;
+                    kept = Instant::now();
                     state.accelerator = decoder.accelerator();
-                    state.pictures.push_back(picture);
+                    state.undrawn.push_back(picture);
+                    self.changed.notify_all();
                 }
                 Ok(Some(Decoded::Sound(sound))) => self.queue_sound(&mut state, sound),
                 Ok(None) => {
@@ -904,6 +991,42 @@ impl Shared {
                     self.fail(generation, e);
                 }
             }
+        }
+    }
+
+    /// The drawing thread: takes each decoded picture through `finish`
+    /// and on to the window's queue, until the player is dropped.
+    fn draw(&self, mut finish: PictureFinish) {
+        let mut state = self.lock();
+        loop {
+            while !state.stop && (state.undrawn.is_empty() || state.pictures.len() >= DRAWN_AHEAD) {
+                state = self
+                    .changed
+                    .wait(state)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+            if state.stop {
+                return;
+            }
+            self.leave_out_late(&mut state, Instant::now());
+            let Some(picture) = state.undrawn.pop_front() else {
+                continue;
+            };
+            let generation = state.generation;
+            state.drawing = Some(generation);
+            drop(state);
+
+            let (at, starts) = (picture.at, picture.starts);
+            let mut drawn = finish(picture);
+            (drawn.at, drawn.starts) = (at, starts);
+
+            state = self.lock();
+            state.drawing = None;
+            // Otherwise a seek came while this was being drawn.
+            if state.generation == generation {
+                state.pictures.push_back(drawn);
+            }
+            self.changed.notify_all();
         }
     }
 

@@ -347,6 +347,7 @@ fn an_hdr_start_reaches_the_process_and_its_answer_says_hdr() {
         frames_per_second: 60,
         quality: 30,
         top_kbps: 28_750,
+        average_kbps: None,
         b_frames: 2,
         hdr,
     };

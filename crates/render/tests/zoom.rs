@@ -9,7 +9,7 @@ mod common;
 use std::path::Path;
 use std::time::Duration;
 
-use common::{bars, colour_at, decoded, looks_like, looks_like_once_encoded, renderer};
+use common::{bars, colour_at, decoded, looks_like, looks_like_once_encoded, read_back, renderer};
 use recorder_core::edit::{Area, Edit};
 use recorder_media::Picture;
 use recorder_render::{EditCanvas, EditFrames, Exported, ShownEdit, Size, export};
@@ -64,6 +64,7 @@ fn quarters() -> Picture {
         height,
         bgra,
         hdr: None,
+        planes: None,
     }
 }
 
@@ -190,16 +191,16 @@ fn an_export_of_a_zoomed_edit_holds_the_frames_the_preview_showed() {
     };
     assert!(!copied, "a zoomed edit is drawn, not copied");
     let written = whole(&file);
-    looks_like_once_encoded(&decoded(&written, Duration::ZERO), "bars-320x240");
-    looks_like_once_encoded(&decoded(&written, EASING), "bars-zoom-easing-320x240");
-    looks_like_once_encoded(&decoded(&written, ZOOMED), "bars-zoomed-320x240");
+    looks_like_once_encoded(&read_back(&written, Duration::ZERO), "bars-320x240");
+    looks_like_once_encoded(&read_back(&written, EASING), "bars-zoom-easing-320x240");
+    looks_like_once_encoded(&read_back(&written, ZOOMED), "bars-zoomed-320x240");
     // And they are different pictures: the tolerance does not hide a zoom.
     assert!(!close(
-        &decoded(&written, ZOOMED),
-        &decoded(&written, EASING)
+        &read_back(&written, ZOOMED),
+        &read_back(&written, EASING)
     ));
     assert!(!close(
-        &decoded(&written, EASING),
-        &decoded(&written, Duration::ZERO)
+        &read_back(&written, EASING),
+        &read_back(&written, Duration::ZERO)
     ));
 }

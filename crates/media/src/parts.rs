@@ -35,6 +35,12 @@ pub trait Decoding: Send {
     fn seek(&mut self, to: Duration) -> Result<(), Error>;
     /// The graphics-card decoder that made the last picture, if one did.
     fn accelerator(&self) -> Option<&'static str>;
+    /// Leaves out pictures replaced before `before`, which would come too
+    /// late, where that saves work. Returns how many were since this was
+    /// last called.
+    fn pass_over(&mut self, _before: Duration) -> u64 {
+        0
+    }
 
     // Look back (#89): a recording that is still being written.
     /// How much of a followed recording is written, as of now. Nothing
@@ -60,6 +66,10 @@ impl Decoding for Decoder {
 
     fn accelerator(&self) -> Option<&'static str> {
         Decoder::accelerator(self)
+    }
+
+    fn pass_over(&mut self, before: Duration) -> u64 {
+        Decoder::pass_over(self, before)
     }
 
     fn written(&mut self) -> Duration {
@@ -380,6 +390,7 @@ impl Player {
                 sound_track: 0,
                 hardware: options.hardware,
                 keep_hdr: options.keep_hdr,
+                keep_planes: options.keep_planes,
             },
             parts,
         )?;

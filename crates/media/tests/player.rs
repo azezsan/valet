@@ -262,7 +262,7 @@ fn pictures_nobody_takes_do_not_pile_up() {
     std::thread::sleep(Duration::from_millis(300));
 
     let waiting = player.readout().pictures_waiting;
-    assert!((1..=8).contains(&waiting), "{waiting} pictures are waiting");
+    assert!((1..=6).contains(&waiting), "{waiting} pictures are waiting");
 }
 
 /// Which picture of a 30-a-second video this is, counted from 0.
@@ -511,4 +511,158 @@ fn every_picture_passes_through_the_finish_and_keeps_its_time() {
     assert_eq!(first.at, Duration::ZERO);
     assert_eq!(colour(&later), [0, 0, 255]);
     assert_eq!(later.at, Duration::from_millis(1500));
+}
+
+/// What a sound device and a window got out of a player in real time.
+struct Heard {
+    /// The share of the samples that were not silence.
+    sound: f64,
+    /// How far the clock moved for each second that passed.
+    pace: f64,
+}
+
+/// Plays for `time` as a PC does: the device asks for ten milliseconds of
+/// sound every ten milliseconds and takes what there is, whether or not
+/// the decoder kept up, and `window` is called after each, to take a
+/// picture or not.
+fn play_in_real_time(player: &Player, time: Duration, mut window: impl FnMut()) -> Heard {
+    let feed = player.sound_feed();
+    let mut chunk = [0f32; 480 * 2];
+    let (mut heard, mut asked) = (0usize, 0usize);
+    let (started, from) = (Instant::now(), player.position());
+    while started.elapsed() < time {
+        feed.fill(&mut chunk, Duration::ZERO);
+        // A tone crosses zero, so a frame is silent only if it and its
+        // neighbours are.
+        heard += chunk
+            .chunks(32)
+            .filter(|part| part.iter().any(|sample| sample.abs() > 0.001))
+            .count();
+        asked += chunk.len().div_ceil(32);
+        window();
+        let next = Duration::from_millis(10) * (asked / 30) as u32;
+        std::thread::sleep(next.saturating_sub(started.elapsed()));
+    }
+    Heard {
+        sound: heard as f64 / asked as f64,
+        pace: (player.position() - from).as_secs_f64() / started.elapsed().as_secs_f64(),
+    }
+}
+
+/// The app's own recordings hold a piece's pictures first and its sound
+/// after them. FFmpeg hands such a file out with the sound a second behind
+/// the pictures it belongs to, far more than a player keeps waiting.
+#[test]
+fn a_recording_of_the_app_s_own_is_heard_from_start_to_end() {
+    let file = TestVideo {
+        frame_rate: 60,
+        seconds: 9,
+        sound_tracks: 5,
+        key_frame_every: Some(250),
+        as_recorded: true,
+        ..TestVideo::new(TestCodec::H264)
+    }
+    .make();
+    let options = PlayerOptions {
+        sound: Some(FORMAT),
+        ..PlayerOptions::default()
+    };
+    let player = Player::open(file.path(), options).unwrap();
+    next_picture(&player);
+    player.play();
+
+    // Over the first piece's end, and again after a seek into the next.
+    for from in [None, Some(Duration::from_secs(5))] {
+        if let Some(from) = from {
+            player.seek(from);
+            next_picture(&player);
+        }
+        let heard = play_in_real_time(&player, Duration::from_secs(3), || {
+            player.take_picture();
+        });
+        assert!(
+            heard.sound > 0.95,
+            "from {from:?}: {:.2} heard",
+            heard.sound
+        );
+        assert!(
+            (0.95..1.05).contains(&heard.pace),
+            "from {from:?}: played at {:.2} times its speed",
+            heard.pace
+        );
+    }
+}
+
+/// A window that is minimised, or covered by a full-screen game, is not
+/// drawn and takes no pictures. The sound goes on, and the picture is the
+/// right one once the window is back.
+#[test]
+fn the_sound_goes_on_while_the_window_is_not_drawn() {
+    let file = TestVideo {
+        seconds: 3,
+        ..TestVideo::new(TestCodec::H264)
+    }
+    .make();
+    let options = PlayerOptions {
+        sound: Some(FORMAT),
+        ..PlayerOptions::default()
+    };
+    let player = Player::open(file.path(), options).unwrap();
+    next_picture(&player);
+    player.play();
+
+    let heard = play_in_real_time(&player, Duration::from_millis(1500), || {});
+
+    assert!(heard.sound > 0.95, "{:.2} heard", heard.sound);
+    let picture = player.take_picture().expect("the picture to show now");
+    assert_eq!(colour(&picture), COLOURS[1]);
+    let clock = player.position();
+    assert!(
+        clock - picture.at < Duration::from_millis(100),
+        "{:?} at {clock:?}",
+        picture.at
+    );
+}
+
+/// Drawing takes longer than a picture stays up, as on a PC whose graphics
+/// card is busy with a game. Pictures are left out; the sound and the
+/// clock are not held up.
+#[test]
+fn pictures_that_cannot_be_drawn_in_time_are_left_out() {
+    let file = TestVideo {
+        frame_rate: 60,
+        seconds: 4,
+        ..TestVideo::new(TestCodec::H264)
+    }
+    .make();
+    let options = PlayerOptions {
+        sound: Some(FORMAT),
+        ..PlayerOptions::default()
+    };
+    let slow = Box::new(|picture| {
+        std::thread::sleep(Duration::from_millis(35));
+        picture
+    });
+    let player = Player::open_through(file.path(), options, slow).unwrap();
+    next_picture(&player);
+    player.play();
+
+    let (mut shown, mut latest) = (0, Duration::ZERO);
+    let heard = play_in_real_time(&player, Duration::from_secs(3), || {
+        if let Some(picture) = player.take_picture() {
+            shown += 1;
+            latest = latest.max(player.position().saturating_sub(picture.at));
+        }
+    });
+
+    assert!(heard.sound > 0.9, "{:.2} heard", heard.sound);
+    assert!(
+        (0.9..1.05).contains(&heard.pace),
+        "played at {:.2} times its speed",
+        heard.pace
+    );
+    // It could draw 28 a second.
+    assert!(shown >= 30, "{shown} pictures shown in three seconds");
+    assert!(latest < Duration::from_millis(300), "{latest:?} late");
+    assert!(player.readout().dropped > 30, "{:?}", player.readout());
 }

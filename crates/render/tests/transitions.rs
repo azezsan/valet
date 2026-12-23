@@ -11,7 +11,7 @@ mod common;
 use std::path::Path;
 use std::time::Duration;
 
-use common::{colour_at, decoded, looks_like, looks_like_once_encoded, renderer};
+use common::{colour_at, decoded, looks_like, looks_like_once_encoded, read_back, renderer};
 use recorder_core::edit::Edit;
 use recorder_core::edit::transition::{Kind, Transition};
 use recorder_media::Picture;
@@ -133,6 +133,7 @@ fn halves(starts: Duration) -> Picture {
         height,
         bgra,
         hdr: None,
+        planes: None,
     }
 }
 
@@ -281,16 +282,16 @@ fn an_export_holds_the_transitions_the_preview_showed() {
             "a transition changes no time: {length:?}"
         );
         let written = Edit::of(&file, length);
-        looks_like_once_encoded(&decoded(&written, BEFORE), &stored(kind, "before"));
-        looks_like_once_encoded(&decoded(&written, AFTER), &stored(kind, "after"));
+        looks_like_once_encoded(&read_back(&written, BEFORE), &stored(kind, "before"));
+        looks_like_once_encoded(&read_back(&written, AFTER), &stored(kind, "after"));
         shows(
-            &decoded(&written, Duration::from_millis(500)),
+            &read_back(&written, Duration::from_millis(500)),
             0.5,
             0.5,
             RED,
         );
         shows(
-            &decoded(&written, Duration::from_millis(1500)),
+            &read_back(&written, Duration::from_millis(1500)),
             0.5,
             0.5,
             BLUE,

@@ -44,6 +44,9 @@ pub(crate) struct Card {
     /// is laid.
     pub text_layout: wgpu::BindGroupLayout,
     pub text: wgpu::RenderPipeline,
+
+    /// A picture as the video holds it, drawn as red, green and blue.
+    pub unpacking: crate::planes::Unpacking,
 }
 
 impl Renderer {
@@ -298,6 +301,7 @@ impl Renderer {
             cache: None,
         });
         Ok(Self(Arc::new(Card {
+            unpacking: crate::planes::Unpacking::new(&device),
             text_layout,
             text,
             shrink_normal: shrink(wgpu::TextureFormat::Bgra8Unorm),

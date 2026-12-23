@@ -234,6 +234,33 @@ fn frames_and_sound_are_encoded_as_h264_with_aac() {
     assert!(sound.iter().all(|(_, peak)| *peak > 0.3), "{sound:?}");
 }
 
+/// Players read a video this large as BT.709 when it does not say, and a
+/// smaller one as BT.601.
+#[test]
+fn an_export_s_colours_are_the_ones_it_was_given() {
+    let colour = [40, 160, 60];
+    for (width, height) in [(1280, 720), (320, 240)] {
+        let written = Written::new(&format!("colours-{width}"));
+        let settings = EncodeSettings::new(width, height, FrameRate::new(30, 1));
+        let mut encoder = FileEncoder::create(&written.0, &settings).unwrap();
+        let [r, g, b] = colour;
+        let frame = [b, g, r, 255].repeat((width * height) as usize);
+        for _ in 0..10 {
+            encoder.write_frame(&frame).unwrap();
+        }
+        encoder.finish().unwrap();
+
+        let picture = &pictures(&written.0)[5];
+
+        let middle = ((height / 2 * width + width / 2) * 4) as usize;
+        let shown = &picture.bgra[middle..middle + 3];
+        assert!(
+            shown.iter().zip([b, g, r]).all(|(a, b)| a.abs_diff(b) <= 4),
+            "{width}x{height}: {shown:?}"
+        );
+    }
+}
+
 #[test]
 fn a_frame_of_the_wrong_size_is_refused() {
     let written = Written::new("wrong-size");

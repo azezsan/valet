@@ -55,6 +55,16 @@ pub struct TestVideo {
     /// Written the way a recording in progress is: in pieces, one per
     /// second, each whole by itself, with no index at the end to wait for.
     pub in_pieces: bool,
+    /// Laid out as the app's own recordings are once they have stopped:
+    /// written in pieces, one per key frame, then given an index. A piece
+    /// holds all its pictures first and then all its sound, so the file
+    /// has a second and more of pictures before the sound that goes with
+    /// them (OBS's `mp4_flush_fragment`, `docs/apis/libobs.md`).
+    pub as_recorded: bool,
+    /// The pictures' colours are written and labelled as the app's own
+    /// recordings have them (BT.709). Otherwise they are BT.601 and
+    /// nothing in the file says so.
+    pub labelled_colours: bool,
     // The sound of an edit (#70).
     /// The pitch of the first sound track's tone, in hertz. The second
     /// track's is twice that, the third's three times, and so on.
@@ -99,6 +109,8 @@ impl TestVideo {
             sound_track_titles: Vec::new(),
             key_frame_every: None,
             in_pieces: false,
+            as_recorded: false,
+            labelled_colours: false,
             tone: 440,
         }
     }
@@ -163,6 +175,10 @@ impl TestVideo {
                 ",setparams=color_primaries=bt2020:color_trc={signal}:colorspace=bt2020nc"
             );
         }
+        if self.labelled_colours {
+            filter += ",format=gbrp,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p";
+            filter += ",setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv";
+        }
         if self.noisy {
             filter += ",noise=alls=40:allf=t";
         }
@@ -208,6 +224,9 @@ impl TestVideo {
         if self.in_pieces {
             command.args(["-g", &self.frame_rate.to_string()]);
             command.args(["-movflags", "+frag_keyframe+empty_moov+default_base_moof"]);
+        }
+        if self.as_recorded {
+            command.args(["-movflags", "+hybrid_fragmented+frag_keyframe+empty_moov"]);
         }
         command.args(["-c:a", "aac"]).arg(&path);
 

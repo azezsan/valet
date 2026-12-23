@@ -11,7 +11,7 @@ mod common;
 use std::path::Path;
 use std::time::Duration;
 
-use common::{colour_at, decoded, looks_like, looks_like_once_encoded, renderer};
+use common::{colour_at, decoded, looks_like, looks_like_once_encoded, read_back, renderer};
 use recorder_core::edit::blur::Edge;
 use recorder_core::edit::{Area, Edit};
 use recorder_media::Picture;
@@ -98,6 +98,7 @@ fn lines() -> Picture {
         height,
         bgra,
         hdr: None,
+        planes: None,
     }
 }
 
@@ -252,14 +253,14 @@ fn an_export_of_a_blurred_edit_holds_nothing_to_read_under_the_box() {
     assert!(!copied, "a blurred edit is drawn, not copied");
     let written = whole(&file);
     for at in [Duration::ZERO, MIDDLE, Duration::from_millis(950)] {
-        let frame = decoded(&written, at);
+        let frame = read_back(&written, at);
         assert!(
             detail(&frame, INSIDE) < 2.5,
             "at {at:?}: {}",
             detail(&frame, INSIDE)
         );
     }
-    looks_like_once_encoded(&decoded(&written, MIDDLE), "words-blurred-320x240");
+    looks_like_once_encoded(&read_back(&written, MIDDLE), "words-blurred-320x240");
     // The source still has its clock: the tolerance does not hide a blur.
-    assert!(detail(&decoded(&whole(&video), MIDDLE), INSIDE) > 10.0);
+    assert!(detail(&read_back(&whole(&video), MIDDLE), INSIDE) > 10.0);
 }

@@ -312,6 +312,7 @@ fn decoded(video: &Path, at: Duration, width: u32, lowered: bool) -> Result<Pict
     let options = DecodeOptions {
         max_width: width.max(1),
         keep_hdr: true,
+        keep_planes: true,
         sound: None,
         ..DecodeOptions::default()
     };

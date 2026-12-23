@@ -546,16 +546,19 @@ fn load_memory(path: &Path) -> Remembered {
 }
 
 /// Each game's steps towards a lighter recording, as the file at `path`
-/// keeps them. None when it is missing or cannot be read.
+/// keeps them. None when it is missing or cannot be read, or was written by
+/// another version of the app.
 fn load_lighter(path: &Path) -> Games {
-    std::fs::read_to_string(path)
+    let games: Games = std::fs::read_to_string(path)
         .ok()
         .and_then(|text| {
             serde_json::from_str(&text)
                 .inspect_err(|e| log::warn!("the games' steps are unreadable, starting over: {e}"))
                 .ok()
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
+    // The workspace's version, which every crate and the app share.
+    games.in_version(env!("CARGO_PKG_VERSION"))
 }
 
 impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
@@ -1890,7 +1893,7 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
             Some(_) => {
                 self.left_out.fresh_choice();
                 self.save_memory();
-                if self.lighter != Games::default() {
+                if !self.lighter.games.is_empty() {
                     self.lighter.fresh_choice();
                     self.save_lighter();
                 }
@@ -3998,6 +4001,7 @@ mod tests {
             frames_per_second: 60,
             quality: 30,
             top_kbps: 24_357,
+            average_kbps: Some(16_238),
             b_frames,
             hdr: false,
         };
@@ -4012,6 +4016,7 @@ mod tests {
                     frames_per_second: 30,
                     quality: 30,
                     top_kbps: 14_483,
+                    average_kbps: Some(9_655),
                     b_frames: 2,
                     hdr: false,
                 },
