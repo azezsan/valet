@@ -104,6 +104,14 @@ pub fn file(
     None
 }
 
+/// Whether `name` is one the built-in recorder gives a recording until it is
+/// filed: `recording-1796756580.mp4`.
+pub(crate) fn is_not_filed_yet(name: &str) -> bool {
+    static WORKING_NAME: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^recording-\d+(-\d+)?\.mp4$").expect("the pattern is valid"));
+    WORKING_NAME.is_match(name)
+}
+
 /// Renames `from` to `to`, failing with `AlreadyExists` when something is
 /// at `to`. A plain rename would replace it, on Windows too.
 pub(crate) fn move_without_replacing(from: &Path, to: &Path) -> io::Result<()> {
@@ -111,8 +119,12 @@ pub(crate) fn move_without_replacing(from: &Path, to: &Path) -> io::Result<()> {
     // taken, so nothing can slip in between a check and the move.
     match fs::hard_link(from, to) {
         Ok(()) => {
+            // The file is whole under its new name either way. Windows
+            // refuses to remove a name while a program that does not allow
+            // it has the file open, as FFmpeg does for a thumbnail. The
+            // library leaves a recording's old name out, and removes it once
+            // it can (`library::actions::one_name_each`).
             if let Err(e) = fs::remove_file(from) {
-                // The recording is whole under its new name either way.
                 log::warn!("could not remove {from:?} after naming it: {e}");
             }
             Ok(())

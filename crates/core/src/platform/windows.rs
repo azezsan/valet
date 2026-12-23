@@ -21,9 +21,10 @@ use windows::Win32::Foundation::{
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW};
 use windows::Win32::Storage::FileSystem::{
-    FILE_FLAGS_AND_ATTRIBUTES, FindClose, FindFirstFileW, GetDiskFreeSpaceExW, GetDriveTypeW,
-    GetFileAttributesW, GetFileVersionInfoSizeW, GetFileVersionInfoW, GetLogicalDrives,
-    GetVolumeInformationW, SetFileAttributesW, VerQueryValueW, WIN32_FIND_DATAW,
+    BY_HANDLE_FILE_INFORMATION, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAGS_AND_ATTRIBUTES,
+    FILE_READ_ATTRIBUTES, FindClose, FindFirstFileW, GetDiskFreeSpaceExW, GetDriveTypeW,
+    GetFileAttributesW, GetFileInformationByHandle, GetFileVersionInfoSizeW, GetFileVersionInfoW,
+    GetLogicalDrives, GetVolumeInformationW, SetFileAttributesW, VerQueryValueW, WIN32_FIND_DATAW,
 };
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
@@ -489,6 +490,46 @@ pub fn is_hidden(file: &std::fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
     file.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0
+}
+
+pub fn file_with_other_names(name: &Path) -> Option<super::FileOnDisk> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+
+    // Asking for no more than this never clashes with a program that has
+    // the file open, and does not download an online-only file.
+    let file = std::fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES.0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(name)
+        .ok()?;
+    let mut facts = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle is open for the call, and the output is writable.
+    unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut facts) }.ok()?;
+    let whole = |high: u32, low: u32| u64::from(high) << 32 | u64::from(low);
+    let number = whole(facts.nFileIndexHigh, facts.nFileIndexLow);
+    // What a disk answers when it has no number of this size for the file:
+    // 0, or on ReFS all ones.
+    let numbered = number != 0 && number != u64::MAX;
+    (facts.nNumberOfLinks > 1 && numbered).then(|| {
+        (
+            u64::from(facts.dwVolumeSerialNumber),
+            number,
+            whole(facts.nFileSizeHigh, facts.nFileSizeLow),
+        )
+    })
+}
+
+/// Keeps `file`'s name from being removed until the answer is dropped, by
+/// having it open as FFmpeg does: others may read and write it, not delete.
+#[cfg(test)]
+pub fn keep_name(file: &Path) -> io::Result<std::os::windows::io::OwnedHandle> {
+    const FILE_SHARE_READ_WRITE: u32 = 0x1 | 0x2;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ_WRITE)
+        .open(file)?;
+    Ok(file.into())
 }
 
 pub fn disk_space(path: &Path) -> Option<DiskSpace> {

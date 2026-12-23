@@ -51,6 +51,7 @@ use std::time::{Duration, SystemTime};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use super::actions::one_name_each;
 use super::{Facts, File, Item, Kind, kind_by_name, match_id_in_name, millis, title};
 
 // #58: the temporary links.
@@ -150,8 +151,10 @@ impl Index {
     /// The library's items for the files [`super::scan`] found under
     /// `root`, newest first. Brings the index in step with the folder on
     /// the way: rows of files that are gone from under `root` are deleted,
-    /// and what was cached for a file that has changed is cleared.
+    /// and what was cached for a file that has changed is cleared. A
+    /// recording still under two names is listed once ([`one_name_each`]).
     pub fn list(&mut self, root: &Path, files: Vec<File>) -> Vec<Item> {
+        let files = one_name_each(self, files);
         let mut rows = self.reconcile(root, &files).unwrap_or_else(|e| {
             log::warn!("the library's index could not be read: {e}");
             HashMap::new()
@@ -321,6 +324,17 @@ impl Index {
             params![row_path(file), facts.len() as i64, millis(modified), kept],
         );
         stored.map(drop).map_err(|e| e.to_string())
+    }
+
+    /// Whether `file` is marked as kept.
+    pub(super) fn is_kept(&self, file: &Path) -> Result<bool, String> {
+        let kept = self.db.query_row(
+            "SELECT kept FROM items WHERE path = ?1",
+            [row_path(file)],
+            |row| row.get(0),
+        );
+        let kept = kept.optional().map_err(|e| e.to_string())?;
+        Ok(kept.unwrap_or(false))
     }
 
     /// The file at `from` is now at `to`: everything the index holds about

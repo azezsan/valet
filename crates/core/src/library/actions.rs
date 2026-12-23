@@ -10,6 +10,8 @@
 //!   [`Removed::in_use`].
 //! - Only a plain file is ever removed: never a folder, never a link.
 //! - [`rename`] never replaces another file: a taken name gets " (2)".
+//! - [`one_name_each`] removes a name only when the disk says that the file
+//!   has another, which the library lists.
 
 use std::fs;
 use std::io;
@@ -19,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use regex::Regex;
 
-use super::Index;
+use super::{File, Index};
 use crate::platform;
 pub use crate::platform::BinError;
 use crate::recognise::clean_name;
@@ -206,6 +208,63 @@ impl<'a> Name<'a> {
             format!("{title}{date} ({number}){edited}{extension}")
         }
     }
+}
+
+/// Leaves the name a recording had before it was filed out of `files` when
+/// the same file is among them under the name it was given, and removes it.
+///
+/// Filing gives the file its new name first and then removes the old one,
+/// which Windows refuses while something has the file open
+/// (`recording_name::move_without_replacing`). The match would be in the
+/// library twice, and deleting one of the two would free no space. A name
+/// that is still in use is tried again the next time the library is listed.
+pub(super) fn one_name_each(index: &mut Index, mut files: Vec<File>) -> Vec<File> {
+    let not_filed_yet = |file: &File| {
+        let name = file.path.file_name().unwrap_or_default();
+        file.group.is_none() && recording_name::is_not_filed_yet(&name.to_string_lossy())
+    };
+    let old_names: Vec<PathBuf> = files
+        .iter()
+        .filter(|file| not_filed_yet(file))
+        .map(|file| file.path.clone())
+        .collect();
+    for old_name in old_names {
+        // A recording being made, or one that could not be filed, has no
+        // other name.
+        let Some(recording) = platform::file_with_other_names(&old_name) else {
+            continue;
+        };
+        let filed = files.iter().find(|file| {
+            !not_filed_yet(file) && platform::file_with_other_names(&file.path) == Some(recording)
+        });
+        let Some(filed) = filed.map(|file| file.path.clone()) else {
+            continue;
+        };
+        files.retain(|file| file.path != old_name);
+        // First, so that a recording the user kept is never without the
+        // mark, which is what keeps it from the retention rules.
+        if let Err(e) = move_kept_mark(index, &old_name, &filed) {
+            log::warn!("{old_name:?} stays, its kept mark could not be moved: {e}");
+            continue;
+        }
+        match fs::remove_file(&old_name) {
+            Ok(()) => log::info!("removed {old_name:?}, a second name of {filed:?}"),
+            Err(e) if platform::is_in_use(&e) => log::debug!("{old_name:?} is still in use"),
+            Err(e) => {
+                log::warn!("could not remove {old_name:?}, a second name of {filed:?}: {e}");
+            }
+        }
+    }
+    files
+}
+
+fn move_kept_mark(index: &mut Index, from: &Path, to: &Path) -> Result<(), String> {
+    if index.is_kept(from)? {
+        index.keep(to, true)?;
+        // Or the next listing would mark `to` again after the user let it go.
+        index.keep(from, false)?;
+    }
+    Ok(())
 }
 
 /// True if both paths name one file, as two spellings of a name do on a
@@ -580,6 +639,117 @@ mod tests {
         assert_eq!(recycled.failed.len(), 1);
         assert_eq!(deleted.failed.len(), 1);
         assert_eq!(f.names("Deadlock"), ["a.mp4"]);
+    }
+
+    const FILED: &str = "Deadlock/Deadlock 2026-12-08 19-03-00 match 81038409.mp4";
+    const OLD_NAME: &str = "recording-1796756580.mp4";
+
+    /// A filed recording that still has the name it had before.
+    fn under_two_names(f: &Fixture) -> (PathBuf, PathBuf) {
+        let (filed, old_name) = (f.put(FILED), f.root().join(OLD_NAME));
+        fs::hard_link(&filed, &old_name).unwrap();
+        (filed, old_name)
+    }
+
+    fn listed(f: &mut Fixture) -> Vec<PathBuf> {
+        f.items().into_iter().map(|item| item.path).collect()
+    }
+
+    #[test]
+    fn a_recording_under_two_names_is_listed_once_and_loses_the_old_one() {
+        let mut f = Fixture::new();
+        let (filed, old_name) = under_two_names(&f);
+
+        assert_eq!(listed(&mut f), std::slice::from_ref(&filed));
+
+        assert!(!old_name.exists());
+        assert_eq!(
+            fs::read(&filed).unwrap(),
+            filed.to_string_lossy().as_bytes()
+        );
+    }
+
+    #[test]
+    fn a_recording_in_use_is_listed_once_and_loses_the_old_name_when_it_is_free() {
+        let mut f = Fixture::new();
+        let (filed, old_name) = under_two_names(&f);
+        let open = platform::keep_name(&old_name).unwrap();
+
+        assert_eq!(listed(&mut f), std::slice::from_ref(&filed));
+        assert!(old_name.exists(), "nothing kept the name");
+
+        drop(open);
+        assert_eq!(listed(&mut f), [filed]);
+        assert!(!old_name.exists());
+    }
+
+    #[test]
+    fn a_kept_recording_stays_kept_when_it_loses_the_old_name() {
+        let mut f = Fixture::new();
+        let (filed, old_name) = under_two_names(&f);
+        f.index.keep(&old_name, true).unwrap();
+
+        let items = f.items();
+
+        assert_eq!(items.len(), 1);
+        assert_eq!((&items[0].path, items[0].kept), (&filed, true));
+    }
+
+    #[test]
+    fn a_recording_let_go_while_it_is_in_use_is_not_kept_again() {
+        let mut f = Fixture::new();
+        let (filed, old_name) = under_two_names(&f);
+        f.index.keep(&old_name, true).unwrap();
+        let open = platform::keep_name(&old_name).unwrap();
+        assert!(f.items()[0].kept);
+
+        f.index.keep(&filed, false).unwrap();
+
+        assert!(!f.items()[0].kept);
+        drop(open);
+        assert!(!f.items()[0].kept);
+    }
+
+    #[test]
+    fn no_name_is_removed_but_the_old_one_of_a_filed_recording() {
+        let mut f = Fixture::new();
+        let filed = f.put(FILED);
+        // The same video, but a file of its own: it was never filed.
+        let not_filed = f.root().join(OLD_NAME);
+        fs::copy(&filed, &not_filed).unwrap();
+        // Two names the user gave one file.
+        let mine = f.put("the pentakill.mp4");
+        let mine_too = f.root().join("Deadlock/the pentakill.mp4");
+        fs::hard_link(&mine, &mine_too).unwrap();
+        // Two recordings that were never filed share a file.
+        let (one, other) = (
+            f.put("recording-1796756581.mp4"),
+            f.root().join("recording-1796756581-1.mp4"),
+        );
+        fs::hard_link(&one, &other).unwrap();
+        // A name in a game's folder is one the user gave.
+        let in_game = f.root().join("Deadlock/recording-1796756582.mp4");
+        fs::hard_link(&filed, &in_game).unwrap();
+
+        let mut all = vec![filed, not_filed, mine, mine_too, one, other, in_game];
+        let mut left = listed(&mut f);
+        all.sort();
+        left.sort();
+        assert_eq!(left, all);
+        assert!(all.iter().all(|file| file.exists()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_recording_linked_to_from_a_games_folder_keeps_its_only_name() {
+        let mut f = Fixture::new();
+        let only = f.put(OLD_NAME);
+        fs::create_dir(f.root().join("Deadlock")).unwrap();
+        std::os::unix::fs::symlink(&only, f.root().join(FILED)).unwrap();
+        std::os::unix::fs::symlink(f.root(), f.root().join("a link to the folder")).unwrap();
+
+        assert_eq!(listed(&mut f), std::slice::from_ref(&only));
+        assert!(only.exists());
     }
 
     #[cfg(unix)]
