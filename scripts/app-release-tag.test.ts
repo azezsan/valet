@@ -37,6 +37,13 @@ test("the latest release of the new app is its highest version, whatever the ord
   );
 });
 
+test("the latest release below a version is neither that version nor a higher one", () => {
+  const tags = ["app-v0.9.9", "app-v0.10.0", "app-v0.10.1", "app-v0.11.0"];
+  assert.equal(latestAppTag(tags, "0.10.1"), "app-v0.10.0");
+  assert.equal(latestAppTag(tags, "0.12.0"), "app-v0.11.0");
+  assert.equal(latestAppTag(tags, "0.9.9"), undefined);
+});
+
 test("there is no latest release before the new app's first", () => {
   assert.equal(latestAppTag(["v0.1.0", "v0.1.1", "app-vnext"]), undefined);
 });

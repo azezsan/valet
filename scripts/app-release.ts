@@ -2,7 +2,11 @@
 // Reads the app version from origin/main, tags that commit `app-v<version>`,
 // pushes the tag, waits for the release workflow, and checks what it published:
 // the assets, and that the Tauri app's updater cannot see the release.
-// Bump the version in a PR first; this script never edits files.
+// The workflow publishes the packages CI made of the same files, which takes
+// about a minute (tested-packages.ts). If CI is still at work on them, this
+// waits for it before it tags.
+// The version on main is the next release's (app-version.ts); this script
+// never edits files.
 // `pnpm release` (release.ts) is the same for the Tauri app.
 
 import { execFileSync, spawnSync } from "node:child_process";
@@ -10,6 +14,7 @@ import process from "node:process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { appTag } from "./app-release-tag.ts";
 import { workspaceVersion } from "./release-tag.ts";
+import { testedRun } from "./tested-packages.ts";
 
 const WORKFLOW = "release-app.yml";
 
@@ -67,7 +72,21 @@ if (import.meta.main) {
   if (!version) fail("origin/main's Cargo.toml has no [workspace.package] version");
   const tag = appTag(version);
   if (read("git", "tag", "--list", tag)) {
-    fail(`${tag} already exists; bump the version in Cargo.toml in a PR first`);
+    fail(`${tag} already exists: what is on main is released, or its release failed (CLAUDE.md)`);
+  }
+
+  if (testedRun(read("git", "rev-parse", `${commit}^{tree}`))) {
+    console.log("✓ CI has tested and packed what is on main");
+  } else {
+    const ofMain = ["--workflow", "ci.yml", "--branch", "main", "--commit", commit];
+    const ci = read(
+      "gh",
+      ...["run", "list", ...ofMain, "--json", "databaseId", "--jq", ".[0].databaseId // empty"],
+    );
+    if (!ci) fail(`CI has not run on ${commit}`);
+    // Ends at once with how it went if the run is over. A run that passed and
+    // whose packages are gone is still released: the workflow builds them.
+    run("gh", "run", "watch", ci, "--exit-status");
   }
 
   run("git", "tag", tag, commit);

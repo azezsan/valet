@@ -1,10 +1,12 @@
 name: Release the new app
 
-# Pushing a tag `app-vX.Y.Z` builds the new app (crates/app), packs it with
-# Velopack into a per-user Setup and update packages, and publishes them as a
-# GitHub pre-release. A pre-release is never the repository's latest release,
-# which is the only one the Tauri app's updater reads, so installed copies of
-# the Tauri app never see it. The new app reads pre-releases.
+# Pushing a tag `app-vX.Y.Z` publishes the new app (crates/app): a per-user
+# Setup and update packages made with Velopack, as a GitHub pre-release. A
+# pre-release is never the repository's latest release, which is the only one
+# the Tauri app's updater reads, so installed copies of the Tauri app never
+# see it. The new app reads pre-releases.
+# CI already built, tested and packed the same files, so those packages are
+# what is published. Only if there are none any more are they built here.
 # The Tauri app is released by release.yml, on tags `vX.Y.Z`.
 # How to cut and undo a release is in CLAUDE.md, "Releasing".
 
@@ -19,15 +21,18 @@ concurrency:
 
 permissions:
   contents: write
+  # To find and download the packages CI kept.
+  actions: read
+
+env:
+  GH_TOKEN: ${{ github.token }}
 
 jobs:
-  release:
-    runs-on: windows-latest
-    defaults:
-      run:
-        shell: bash
-    env:
-      GH_TOKEN: ${{ github.token }}
+  publish-tested:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      found: ${{ steps.packages.outputs.found }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -40,40 +45,28 @@ jobs:
           # pnpm is not installed in this job, and setup-node would look for
           # it to cache its store.
           package-manager-cache: false
-
       - name: Tag matches the app version
         run: node scripts/app-release-tag.ts "$GITHUB_REF_NAME"
       - name: Tagged commit is on main
         run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
-
-      - run: rustup show
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: app-release
-      # The pinned FFmpeg the app is built against. The package takes its
-      # libraries from `$FFMPEG_DIR/bin` (scripts/app-package.ts,
-      # `ffmpegLibraries`). The bindings are generated with libclang, which
-      # the runner has as part of LLVM.
-      - uses: actions/cache@v5
-        with:
-          path: ~\AppData\Local\shadowplay-recorder\ffmpeg
-          key: ffmpeg-${{ hashFiles('scripts/ffmpeg.ts') }}
-      - name: Fetch the pinned FFmpeg
-        run: |
-          node scripts/ffmpeg.ts
-          echo "FFMPEG_DIR=$GITHUB_WORKSPACE/.ffmpeg" >> "$GITHUB_ENV"
-          echo "LIBCLANG_PATH=C:\\Program Files\\LLVM\\bin" >> "$GITHUB_ENV"
-      # The recorder process's build script downloads the pinned OBS runtime
-      # and places it beside the exe (crates/recorder/build.rs); the package
-      # takes it from there.
-      - run: cargo build --release --locked -p recorder-app -p recorder-process
-
-      - uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: 8.0.x
-      - name: Install Velopack's packer
-        run: dotnet tool install --global vpk --version "$(node scripts/app-package.ts vpk-version)"
-      - name: Pack the Setup and the update packages
-        run: node scripts/app-package.ts pack
+      - name: Fetch the packages CI tested
+        id: packages
+        run: node scripts/tested-packages.ts fetch
       - name: Publish as a pre-release
+        if: steps.packages.outputs.found == 'true'
+        run: node scripts/app-package.ts publish "$GITHUB_REF_NAME"
+
+  build-and-publish:
+    needs: publish-tested
+    if: needs.publish-tested.outputs.found == 'false'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/rust-on-windows
+        with:
+          cache: package
+      - uses: ./.github/actions/package
+      - name: Publish as a pre-release
+        shell: bash
         run: node scripts/app-package.ts publish "$GITHUB_REF_NAME"

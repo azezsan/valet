@@ -3,7 +3,14 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { assetsToPublish, ffmpegLibraries, stage, vpkPackArgs, vpkVersion } from "./app-package.ts";
+import {
+  assetsToPublish,
+  ffmpegLibraries,
+  previousRelease,
+  stage,
+  vpkPackArgs,
+  vpkVersion,
+} from "./app-package.ts";
 
 /** A folder holding `files`, each with its own name as content. */
 function folder(...files: string[]): string {
@@ -136,6 +143,24 @@ test("the packer is told the version, the staged files and the main exe", () => 
   assert.equal(value("--mainExe"), "valet.exe");
   assert.equal(value("--channel"), "win");
   assert.equal(value("--runtime"), "win-x64");
+});
+
+test("a package updates copies of the release before it, even once it is released itself", () => {
+  const release = (version: string, { draft = false, withdrawn = false } = {}) => ({
+    tag_name: `app-v${version}`,
+    draft,
+    assets: withdrawn
+      ? []
+      : [{ name: `azezsan.valet-${version}-full.nupkg` }, { name: "releases.win.json" }],
+  });
+  const releases = [release("0.1.3"), release("0.1.2"), release("0.1.1")];
+  assert.equal(previousRelease(releases, "0.1.4"), "app-v0.1.3");
+  assert.equal(previousRelease(releases, "0.1.3"), "app-v0.1.2");
+  assert.equal(previousRelease(releases, "0.1.1"), undefined);
+
+  // A withdrawn release has no packages left, and a draft has no copies out.
+  const withdrawn = [release("0.1.4", { draft: true }), release("0.1.3", { withdrawn: true })];
+  assert.equal(previousRelease([...withdrawn, release("0.1.2")], "0.1.5"), "app-v0.1.2");
 });
 
 test("a release carries what the packer made, not the older release it was compared with", () => {

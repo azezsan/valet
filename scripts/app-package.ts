@@ -1,18 +1,29 @@
 // Packs the new app (crates/app) into its Setup and update packages, and
-// publishes them. The release workflow runs both steps; CI runs the first.
+// publishes them. CI packs every change; a release publishes what CI packed
+// (tested-packages.ts).
 //
 //   node scripts/app-package.ts pack [--no-ffmpeg] [--no-previous]
 //   node scripts/app-package.ts publish <tag>
 //   node scripts/app-package.ts vpk-version
 //
 // `pack` expects `cargo build --release -p recorder-app -p recorder-process`
-// to have run and
-// Velopack's packer `vpk` to be installed. It leaves everything under
-// `<target>/app-package/`. What is relied on from Velopack, and why a release
-// is published the way it is, is in docs/apis/velopack.md.
+// to have run and Velopack's packer `vpk` to be installed. It works under
+// `<target>/app-package/` and leaves in `assets` there what a release
+// carries, with a note of what it is; `publish` takes it from there. What is
+// relied on from Velopack, and why a release is published the way it is, is
+// in docs/apis/velopack.md.
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -36,6 +47,23 @@ export const PACKAGE = {
   // `releases.<channel>.json`, so this never changes either.
   channel: "win",
 } as const;
+
+/**
+ * What was packed, in a file beside the packages: the version, and the
+ * release the small update package was made against, if there was one.
+ */
+export type Packed = { version: string; previous: string | null };
+export const PACKED_NOTE = "packed.json";
+
+/** Where `pack` leaves a release's files and `publish` takes them from. */
+export function assetsFolder(): string {
+  const repo = fileURLToPath(new URL("..", import.meta.url));
+  return join(process.env.CARGO_TARGET_DIR ?? join(repo, "target"), "app-package", "assets");
+}
+
+export function readPacked(assets: string): Packed {
+  return JSON.parse(readFileSync(join(assets, PACKED_NOTE), "utf8")) as Packed;
+}
 
 /** The file the installed app reads to learn which packages exist. */
 const RELEASE_FEED = `releases.${PACKAGE.channel}.json`;
@@ -133,6 +161,8 @@ export function vpkPackArgs(version: string, files: string, releases: string): s
     // Without it the packer assumes a 32-bit app.
     ...["--runtime", "win-x64"],
     ...["--outputDir", releases],
+    // Its version is pinned, and asking NuGet for a newer one can take a minute.
+    "--skip-updates",
   ];
 }
 
@@ -165,24 +195,30 @@ function read(command: string, ...args: string[]): string {
   return execFileSync(command, args, { encoding: "utf8" }).trim();
 }
 
-/** Puts the previous release's full package into `previous`, if there is a previous release. */
-function downloadPrevious(previous: string): void {
-  const tags = read(
-    "gh",
-    "release",
-    "list",
-    "--limit",
-    "200",
-    "--json",
-    "tagName",
-    "--jq",
-    ".[].tagName",
-  );
-  const tag = latestAppTag(tags.split("\n"));
-  if (!tag) {
-    console.log("no earlier release of the new app: this one has no small update package");
-    return;
-  }
+/** A release, as GitHub's API describes it. */
+export type Release = { tag_name: string; draft: boolean; assets: { name: string }[] };
+
+/**
+ * The release a package of `version` updates copies from: the new app's
+ * highest one below it. One whose packages were deleted, which is how a bad
+ * release is withdrawn, is passed over.
+ */
+export function previousRelease(releases: Release[], version: string): string | undefined {
+  const tags = releases
+    .filter((r) => !r.draft && r.assets.some(({ name }) => name.endsWith("-full.nupkg")))
+    .filter((r) => r.assets.some(({ name }) => name === RELEASE_FEED))
+    .map((r) => r.tag_name);
+  return latestAppTag(tags, version);
+}
+
+/** The same, of what is on GitHub now. */
+export function publishedBefore(version: string): string | undefined {
+  const releases = read("gh", "api", "repos/{owner}/{repo}/releases?per_page=100");
+  return previousRelease(JSON.parse(releases) as Release[], version);
+}
+
+/** Puts the full package of the release `tag` into `previous`. */
+function downloadPrevious(tag: string, previous: string): void {
   run(
     "gh",
     "release",
@@ -204,6 +240,7 @@ if (import.meta.main) {
   const files = join(out, "files");
   const previous = join(out, "previous");
   const releases = join(out, "releases");
+  const assets = assetsFolder();
   const [command, ...args] = process.argv.slice(2);
   const cargoToml = readFileSync(join(repo, "Cargo.toml"), "utf8");
 
@@ -233,25 +270,34 @@ if (import.meta.main) {
     console.log(`staged ${staged.length} files`);
     mkdirSync(previous, { recursive: true });
     mkdirSync(releases, { recursive: true });
-    if (!args.includes("--no-previous")) downloadPrevious(previous);
+    const previousTag = args.includes("--no-previous") ? undefined : publishedBefore(version);
+    if (previousTag) downloadPrevious(previousTag, previous);
+    else console.log("no earlier release to pack against: no small update package is made");
     for (const name of readdirSync(previous))
       copyFileSync(join(previous, name), join(releases, name));
     run("vpk", ...vpkPackArgs(version, files, releases));
-    console.log(
-      `✓ packed ${assetsToPublish(readdirSync(releases), readdirSync(previous)).join(", ")}`,
-    );
+    const made = assetsToPublish(readdirSync(releases), readdirSync(previous));
+    mkdirSync(assets);
+    for (const name of made) renameSync(join(releases, name), join(assets, name));
+    const packed: Packed = { version, previous: previousTag ?? null };
+    writeFileSync(join(assets, PACKED_NOTE), JSON.stringify(packed));
+    console.log(`✓ packed ${made.join(", ")}`);
   } else if (command === "publish") {
     const tag = args[0] ?? fail("usage: node scripts/app-package.ts publish <tag>");
     const check = checkAppReleaseTag(tag, cargoToml);
     if (!check.ok) fail(check.error);
-    const assets = assetsToPublish(readdirSync(releases), readdirSync(previous));
+    const packed = readPacked(assets);
+    if (packed.version !== check.version) {
+      fail(`the packages are of version ${packed.version}, not of ${tag}`);
+    }
+    const names = readdirSync(assets).filter((name) => name !== PACKED_NOTE);
     // A pre-release, always: the Tauri app's updater reads the latest full
     // release, and must never be handed this one.
     run(
       "gh",
       ...["release", "create", tag, "--verify-tag", "--prerelease", "--latest=false"],
       ...["--title", `${PACKAGE.title} ${check.version}`, "--generate-notes"],
-      ...assets.map((name) => join(releases, name)),
+      ...names.map((name) => join(assets, name)),
     );
   } else {
     fail(

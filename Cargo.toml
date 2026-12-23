@@ -11,7 +11,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.2"
+version = "0.1.3"
 edition = "2024"
 license = "GPL-3.0-or-later"
 publish = false
@@ -19,9 +19,18 @@ publish = false
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
 
+# Line numbers in a backtrace are kept, and what a debugger would need is not:
+# it doubled the build folder and the time to link a test. Set
+# `CARGO_PROFILE_DEV_DEBUG=full` to step through the code.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+# Optimizing the program as a whole (`lto`, one codegen unit) took seven
+# minutes on CI in place of one, for an exe 4 MB smaller in a package of 118.
 [profile.release]
-codegen-units = 1
-lto = true
 opt-level = "s"
 panic = "abort"
 strip = true
