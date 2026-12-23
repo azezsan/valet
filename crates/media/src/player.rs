@@ -172,7 +172,7 @@ struct State {
     playing: bool,
     /// After opening or seeking: the first picture decoded is due at
     /// once, playing or paused, and the clock and the sound wait for it
-    /// to be decoded.
+    /// to be decoded. Also for a last picture the window has not taken.
     first_due: bool,
     /// A seek the decoder thread has not started yet.
     seek: Option<Duration>,
@@ -760,7 +760,13 @@ impl Shared {
         {
             state.clock = Clock::still(length);
         }
-        if state.playing && drained && state.sound.is_empty() && state.clock.position(now) >= length
+        // Pictures may still wait for a window that is not being drawn.
+        // All of them are past.
+        if state.playing
+            && state.decoded_to_the_end
+            && !state.more_to_draw()
+            && state.sound.is_empty()
+            && state.clock.position(now) >= length
         {
             if state.looping {
                 // Starts over and plays on.
@@ -770,6 +776,13 @@ impl Shared {
             state.playing = false;
             state.ended = true;
             state.clock = Clock::still(length);
+            // The last of them is what belongs on show.
+            if let Some(last) = state.pictures.pop_back() {
+                state.dropped += state.pictures.len() as u64;
+                state.pictures.clear();
+                state.pictures.push_back(last);
+                state.first_due = true;
+            }
         }
         state
     }

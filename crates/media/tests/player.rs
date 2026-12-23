@@ -624,6 +624,43 @@ fn the_sound_goes_on_while_the_window_is_not_drawn() {
     );
 }
 
+/// Its last picture is never taken, which must not keep it from ending.
+#[test]
+fn a_video_ends_or_starts_over_while_the_window_is_not_drawn() {
+    let file = TestVideo {
+        seconds: 1,
+        ..TestVideo::new(TestCodec::H264)
+    }
+    .make();
+    let options = PlayerOptions {
+        sound: Some(FORMAT),
+        ..PlayerOptions::default()
+    };
+    for looping in [true, false] {
+        let player = Player::open(file.path(), options).unwrap();
+        player.set_looping(looping);
+        next_picture(&player);
+        player.play();
+
+        let heard = play_in_real_time(&player, Duration::from_millis(2500), || {});
+
+        assert_eq!(player.is_playing(), looping);
+        assert_eq!(player.ended(), !looping);
+        if looping {
+            assert!(heard.sound > 0.9, "{:.2} heard", heard.sound);
+            continue;
+        }
+        // The window finds the last picture when it is drawn again.
+        assert!(player.picture_due());
+        let last = player.take_picture().expect("the last picture");
+        assert!(last.at > Duration::from_millis(900), "{:?}", last.at);
+        assert!(!player.picture_due());
+        // Playing it again starts from the beginning.
+        player.play();
+        assert!(next_picture(&player).at < Duration::from_millis(100));
+    }
+}
+
 /// Drawing takes longer than a picture stays up, as on a PC whose graphics
 /// card is busy with a game. Pictures are left out; the sound and the
 /// clock are not held up.

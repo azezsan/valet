@@ -9,7 +9,8 @@
 //! default device changes, Windows restarts its sound service, or there was
 //! no device to begin with: a thread of the output's own then takes the
 //! samples as fast as a device would, unheard, so that the video plays on,
-//! and keeps asking for a device. The one it gets is opened in the format
+//! and keeps asking for a device. It does the same for a device that is
+//! open and asks for nothing. The device it gets is opened in the format
 //! the first one had, which Windows and macOS convert to their own, so
 //! whatever is playing need not know.
 //!
@@ -39,6 +40,11 @@ const TAKE_EVERY: Duration = Duration::from_millis(10);
 /// A device that has asked for no samples for this long is lost, whether
 /// it says so or not.
 const SILENT_FOR: Duration = Duration::from_secs(3);
+/// After this long samples are taken in its place, until it asks again. A
+/// device that works asks every ten milliseconds or so.
+const LATE_AFTER: Duration = Duration::from_millis(200);
+/// How often a device that works is looked at.
+const LOOK_EVERY: Duration = Duration::from_millis(100);
 
 /// The sound output. Dropping it closes the device.
 pub struct SoundOut {
@@ -150,30 +156,37 @@ impl Keeper {
             .ok();
         let format = device.as_ref().map_or(WITHOUT_A_DEVICE, |open| open.format);
         let _ = say.send(format);
+        // Whether the last device played. One that did not is given no
+        // time to begin: the next is likely to be the same.
+        let mut played = true;
         loop {
-            let open = match device.take() {
-                Some(open) => Some(open),
-                None => {
-                    if self.stand_in(format, news) {
-                        return;
-                    }
-                    self.ask(Some(format))
-                        .inspect(|_| log::info!("the sound output is back"))
-                        .inspect_err(|e| log::debug!("{e}"))
-                        .ok()
+            if let Some(open) = device.take() {
+                let before = self.taken.load(Ordering::Relaxed);
+                let Some(why) = self.until_lost(format, news, played) else {
+                    return;
+                };
+                drop(open);
+                let said_before = !played;
+                played = self.taken.load(Ordering::Relaxed) != before;
+                match said_before && !played {
+                    true => log::debug!("the sound output still does not play ({why})"),
+                    false => log::warn!("the sound output was lost ({why}); asking for it again"),
                 }
-            };
-            let Some(open) = open else {
-                continue;
-            };
-            let Some(why) = self.until_lost(news) else {
+                if played {
+                    device = self
+                        .ask(Some(format))
+                        .inspect_err(|e| log::warn!("{e}; playing unheard until there is one"))
+                        .ok();
+                    continue;
+                }
+            }
+            if self.stand_in(format, news) {
                 return;
-            };
-            log::warn!("the sound output was lost ({why}); asking for it again");
-            drop(open);
+            }
             device = self
                 .ask(Some(format))
-                .inspect_err(|e| log::warn!("{e}; playing unheard until there is one"))
+                .inspect(|_| log::debug!("a sound output was opened again"))
+                .inspect_err(|e| log::debug!("{e}"))
                 .ok();
         }
     }
@@ -196,23 +209,48 @@ impl Keeper {
         )
     }
 
-    /// Waits while the open device works. Returns why it no longer does,
-    /// or `None` once nobody wants sound.
-    fn until_lost(&self, news: &Receiver<News>) -> Option<String> {
+    /// Waits while the open device works, and takes the samples it does not
+    /// ask for: at once if it is not `trusted` to begin, or else once it is
+    /// late. Returns why it no longer works, or `None` once nobody wants
+    /// sound.
+    fn until_lost(
+        &self,
+        format: SoundFormat,
+        news: &Receiver<News>,
+        trusted: bool,
+    ) -> Option<String> {
         let mut taken = self.taken.load(Ordering::Relaxed);
+        let mut asked_at = Instant::now();
+        let mut late_after = match trusted {
+            true => LATE_AFTER,
+            false => Duration::ZERO,
+        };
+        let mut unheard: Option<Unheard> = None;
         loop {
-            match news.recv_timeout(SILENT_FOR) {
+            let wait = match unheard {
+                Some(_) => TAKE_EVERY,
+                None => LOOK_EVERY.min(late_after),
+            };
+            match news.recv_timeout(wait) {
                 Ok(News::Lost(device, why)) if device == self.devices => return Some(why),
                 // The device before this one, on its way out.
-                Ok(News::Lost(..)) => {}
+                Ok(News::Lost(..)) | Err(RecvTimeoutError::Timeout) => {}
                 Ok(News::Closed) | Err(RecvTimeoutError::Disconnected) => return None,
-                Err(RecvTimeoutError::Timeout) => {
-                    let now = self.taken.load(Ordering::Relaxed);
-                    if now == taken {
-                        return Some("it asks for no more sound".into());
-                    }
-                    taken = now;
-                }
+            }
+            let now = self.taken.load(Ordering::Relaxed);
+            if now != taken {
+                (taken, asked_at, late_after) = (now, Instant::now(), LATE_AFTER);
+                unheard = None;
+                continue;
+            }
+            let quiet = asked_at.elapsed();
+            if quiet >= SILENT_FOR {
+                return Some("it asks for no sound".into());
+            }
+            if quiet >= late_after {
+                unheard
+                    .get_or_insert_with(|| Unheard::new(format))
+                    .take(&self.playing);
             }
         }
     }
@@ -221,21 +259,45 @@ impl Keeper {
     /// next time one is asked for. Returns whether nobody wants sound any
     /// more.
     fn stand_in(&self, format: SoundFormat, news: &Receiver<News>) -> bool {
-        let started = Instant::now();
-        let channels = usize::from(format.channels).max(1);
-        let mut unheard = Vec::new();
-        let mut taken = 0;
-        while started.elapsed() < ASK_EVERY {
+        let mut unheard = Unheard::new(format);
+        while unheard.started.elapsed() < ASK_EVERY {
             match news.recv_timeout(TAKE_EVERY) {
                 Ok(News::Closed) | Err(RecvTimeoutError::Disconnected) => return true,
                 Ok(News::Lost(..)) | Err(RecvTimeoutError::Timeout) => {}
             }
-            let due = (started.elapsed().as_secs_f64() * f64::from(format.sample_rate)) as usize;
-            unheard.resize((due - taken) * channels, 0.0);
-            take(&self.playing, &mut unheard, Duration::ZERO);
-            taken = due;
+            unheard.take(&self.playing);
         }
         false
+    }
+}
+
+/// Samples taken in a device's place, as fast as a device would.
+struct Unheard {
+    format: SoundFormat,
+    started: Instant,
+    /// How many frames were taken since.
+    taken: usize,
+    samples: Vec<f32>,
+}
+
+impl Unheard {
+    fn new(format: SoundFormat) -> Self {
+        Self {
+            format,
+            started: Instant::now(),
+            taken: 0,
+            samples: Vec::new(),
+        }
+    }
+
+    /// Takes what is due by now.
+    fn take(&mut self, playing: &Playing) {
+        let rate = f64::from(self.format.sample_rate);
+        let due = (self.started.elapsed().as_secs_f64() * rate) as usize;
+        let channels = usize::from(self.format.channels).max(1);
+        self.samples.resize((due - self.taken) * channels, 0.0);
+        take(playing, &mut self.samples, Duration::ZERO);
+        self.taken = due;
     }
 }
 
@@ -355,6 +417,8 @@ mod tests {
     #[derive(Default)]
     struct FakeState {
         is_there: bool,
+        /// It opens, and says at once that it does not work.
+        breaks: bool,
         /// The formats it was asked to open in.
         asked: Vec<Option<SoundFormat>>,
         open: Option<Calls>,
@@ -381,6 +445,10 @@ mod tests {
                     return Err(Error::new("could not open the sound output", "no device"));
                 }
                 state.open = Some(calls);
+                if state.breaks {
+                    let calls = state.open.as_mut().expect("just opened");
+                    (calls.lost)("it would not start".into());
+                }
                 Ok(Opened {
                     format: format.unwrap_or(HEADSET),
                     _stream: Box::new(()),
@@ -443,10 +511,9 @@ mod tests {
         let out = fake.out();
         assert_eq!(out.format(), HEADSET);
         let (player, _file) = playing(&out);
-        // This device asks for nothing, so the video stands still.
-        let before = player.position();
 
         fake.unplug();
+        let before = player.position();
         until("the video runs without it", || {
             player.take_picture();
             player.position() > before + Duration::from_millis(100)
@@ -457,6 +524,39 @@ mod tests {
         let state = fake.0.lock().unwrap();
         assert_eq!(state.asked.first(), Some(&None));
         assert!(state.asked[1..].iter().all(|&asked| asked == Some(HEADSET)));
+    }
+
+    /// How far a video of three seconds gets in two through `fake`.
+    fn gets_in_two_seconds(fake: &Fake) -> Duration {
+        let out = fake.out();
+        let (player, _file) = playing(&out);
+        until("the first picture", || player.take_picture().is_some());
+        let from = player.position();
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(2) {
+            player.take_picture();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        player.position() - from
+    }
+
+    #[test]
+    fn a_video_plays_on_through_a_device_that_never_asks_for_sound() {
+        let gone = gets_in_two_seconds(&Fake::new(true));
+
+        assert!(gone > Duration::from_millis(1500), "{gone:?}");
+    }
+
+    #[test]
+    fn a_device_that_breaks_as_it_opens_is_not_opened_over_and_over() {
+        let fake = Fake::new(true);
+        fake.0.lock().unwrap().breaks = true;
+
+        let gone = gets_in_two_seconds(&fake);
+
+        assert!(gone > Duration::from_millis(1500), "{gone:?}");
+        let asked = fake.0.lock().unwrap().asked.len();
+        assert!(asked <= 4, "opened {asked} times");
     }
 
     #[test]

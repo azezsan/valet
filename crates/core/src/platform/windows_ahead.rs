@@ -11,7 +11,8 @@ use std::ffi::c_void;
 
 use windows::Wdk::Graphics::Direct3D::{
     D3DKMT_SCHEDULINGPRIORITYCLASS, D3DKMT_SCHEDULINGPRIORITYCLASS_ABOVE_NORMAL,
-    D3DKMTGetProcessSchedulingPriorityClass, D3DKMTSetProcessSchedulingPriorityClass,
+    D3DKMT_SCHEDULINGPRIORITYCLASS_NORMAL, D3DKMTGetProcessSchedulingPriorityClass,
+    D3DKMTSetProcessSchedulingPriorityClass,
 };
 use windows::Win32::Foundation::{CloseHandle, ERROR_NOT_ALL_ASSIGNED, GetLastError, HANDLE, LUID};
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
@@ -27,6 +28,9 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{IUnknown, Interface};
 
+/// Intel's number as a maker of graphics cards. OBS's engine asks nothing of
+/// its cards, and neither does the recorder.
+const INTEL: u32 = 0x8086;
 /// The highest of the priorities a device's work can have beside that of
 /// other programs of its class; 0 is what every device starts with.
 const FIRST_OF_ITS_CLASS: i32 = 7;
@@ -43,11 +47,7 @@ pub fn ask() -> Vec<String> {
         ),
         said(
             "Windows leaves the recorder at full speed with its timer exact",
-            full_speed().map_err(|e| e.to_string()),
-        ),
-        said(
-            "the graphics card takes the recorder's work before other programs'",
-            graphics_class(D3DKMT_SCHEDULINGPRIORITYCLASS_ABOVE_NORMAL),
+            full_speed(true).map_err(|e| e.to_string()),
         ),
     ]
 }
@@ -97,33 +97,46 @@ unsafe fn enable(token: HANDLE) -> Result<(), String> {
 }
 
 /// Keeps Windows from taking a process without a window for background work:
-/// slower cores to save power, and a timer that wakes it late.
-fn full_speed() -> windows::core::Result<()> {
+/// slower cores to save power, and with `timer` one that wakes it late.
+/// Where Windows refuses the two together it is asked for the first alone.
+/// They cannot be asked for one after the other: each call takes back what
+/// it does not name.
+fn full_speed(timer: bool) -> windows::core::Result<()> {
     let state = PROCESS_POWER_THROTTLING_STATE {
         Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
         ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED
-            | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+            | match timer {
+                true => PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+                false => 0,
+            },
         // Neither: this is what switches both off for good.
         StateMask: 0,
     };
     // SAFETY: `state` is of the class named and outlives the call.
-    unsafe {
+    let asked = unsafe {
         SetProcessInformation(
             GetCurrentProcess(),
             ProcessPowerThrottling,
             (&raw const state).cast(),
             size_of_val(&state) as u32,
         )
+    };
+    match asked {
+        Err(e) if timer => {
+            log::warn!("Windows keeps its own timer for the recorder: {e}");
+            full_speed(false)
+        }
+        asked => asked,
     }
 }
 
-fn graphics_class(class: D3DKMT_SCHEDULINGPRIORITYCLASS) -> Result<(), String> {
-    // SAFETY: the pseudo handle of this process is always valid.
-    let status = unsafe { D3DKMTSetProcessSchedulingPriorityClass(GetCurrentProcess(), class) };
-    match status.is_ok() {
-        true => Ok(()),
-        false => Err(format!("{:#010x}", status.0)),
-    }
+/// Where this process stands with the graphics card among other programs.
+fn graphics_class() -> D3DKMT_SCHEDULINGPRIORITYCLASS {
+    let mut class = D3DKMT_SCHEDULINGPRIORITYCLASS::default();
+    // SAFETY: the pseudo handle of this process is always valid, and the
+    // pointer is to a local. Refused, it leaves the class as it was.
+    let _ = unsafe { D3DKMTGetProcessSchedulingPriorityClass(GetCurrentProcess(), &mut class) };
+    class
 }
 
 pub fn above_normal(above: bool) -> Result<(), String> {
@@ -140,26 +153,42 @@ pub unsafe fn graphics_device(device: *mut c_void) -> Result<String, String> {
     // takes no reference of its own and answers `None` for null.
     let device = unsafe { IUnknown::from_raw_borrowed(&device) }.ok_or("there is no device")?;
     let device: IDXGIDevice = device.cast().map_err(|e| e.to_string())?;
-    // SAFETY: calls on a live device, with a pointer to a local.
-    unsafe {
+    let mut refused = Vec::new();
+    // SAFETY: calls on a live device, and on this process's own handle.
+    let priority = unsafe {
+        let maker = device
+            .GetAdapter()
+            .and_then(|card| card.GetDesc())
+            .map_err(|e| e.to_string())?
+            .VendorId;
+        if maker == INTEL {
+            return Ok("as any other program, on Intel's graphics card".into());
+        }
         // The engine set its own when Windows let it.
-        let set = device.GetGPUThreadPriority().unwrap_or(0);
-        let raised = match set {
-            0 => device.SetGPUThreadPriority(FIRST_OF_ITS_CLASS),
-            _ => Ok(()),
-        };
-        let mut class = D3DKMT_SCHEDULINGPRIORITYCLASS::default();
-        let _ = D3DKMTGetProcessSchedulingPriorityClass(GetCurrentProcess(), &mut class);
-        Ok(format!(
-            "graphics class {} of 5 (2 is normal), device priority {}{}",
-            class.0,
-            device.GetGPUThreadPriority().unwrap_or(0),
-            raised
-                .err()
-                .map(|e| format!(" (raising it was refused: {e})"))
-                .unwrap_or_default()
-        ))
-    }
+        if graphics_class() == D3DKMT_SCHEDULINGPRIORITYCLASS_NORMAL {
+            let status = D3DKMTSetProcessSchedulingPriorityClass(
+                GetCurrentProcess(),
+                D3DKMT_SCHEDULINGPRIORITYCLASS_ABOVE_NORMAL,
+            );
+            if status.is_err() {
+                refused.push(format!("a higher class was refused: {:#010x}", status.0));
+            }
+        }
+        if device.GetGPUThreadPriority().unwrap_or(0) == 0
+            && let Err(e) = device.SetGPUThreadPriority(FIRST_OF_ITS_CLASS)
+        {
+            refused.push(format!("a higher priority was refused: {e}"));
+        }
+        device.GetGPUThreadPriority().unwrap_or(0)
+    };
+    let refused = match refused.is_empty() {
+        true => String::new(),
+        false => format!(" ({})", refused.join("; ")),
+    };
+    Ok(format!(
+        "graphics class {} of 5 (2 is normal), device priority {priority}{refused}",
+        graphics_class().0
+    ))
 }
 
 #[cfg(test)]
@@ -181,7 +210,8 @@ mod tests {
 
     #[test]
     fn windows_leaves_the_process_at_full_speed_when_asked() {
-        full_speed().unwrap();
+        full_speed(true).unwrap();
+        full_speed(false).unwrap();
     }
 
     #[test]
@@ -189,7 +219,7 @@ mod tests {
         // What is granted depends on who runs the test; nothing may fail.
         let answers = ask();
 
-        assert_eq!(answers.len(), 3);
+        assert_eq!(answers.len(), 2);
         for answer in answers {
             assert!(
                 answer.ends_with(": yes") || answer.contains(": no ("),

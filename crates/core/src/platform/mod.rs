@@ -617,9 +617,9 @@ pub fn is_below_normal() -> bool {
 mod windows_ahead;
 
 /// Asks Windows not to let a busy game hold this process up: to run it at
-/// full speed though it has no window, and to put its work on the graphics
-/// card before other programs'. For the recorder process, before it starts
-/// OBS's engine. Returns what was asked and answered, for the log. Off
+/// full speed though it has no window, and to let OBS's engine raise it on
+/// the graphics card. For the recorder process, before it starts the engine;
+/// [`raise_graphics_device`] is for after. Returns what was asked and answered, for the log. Off
 /// Windows nothing is asked.
 pub fn keep_up_beside_a_game() -> Vec<String> {
     #[cfg(windows)]
@@ -641,7 +641,8 @@ pub fn above_normal(above: bool) -> Result<(), String> {
 }
 
 /// Puts the work of `device`, the graphics device of OBS's engine, before
-/// that of other programs, unless the engine has done so itself. Returns
+/// that of other programs, unless the engine has done so itself or the card
+/// is Intel's, which the engine leaves alone too. Returns
 /// where the process stands with the graphics card, in words for the log.
 ///
 /// # Safety
