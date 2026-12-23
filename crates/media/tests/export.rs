@@ -9,7 +9,7 @@ use std::time::Duration;
 use recorder_media::testing::{COLOURS, TestCodec, TestFile, TestVideo};
 use recorder_media::{
     Codec, DecodeOptions, Decoded, EncodeSettings, EncodedSound, FileEncoder, Finished, FrameRate,
-    Picture, SoundFormat, copy_parts,
+    Picture, SoundFormat, copy_parts, encoders,
 };
 
 const FRAME: Duration = Duration::from_nanos(1_000_000_000 / 30);
@@ -31,6 +31,8 @@ struct Written(PathBuf);
 
 impl Written {
     fn new(name: &str) -> Self {
+        // Tests run at once, and so do their encoders.
+        encoders::before_media_foundation(recorder_core::platform::hold_media_foundation);
         let folder = std::env::temp_dir().join("recorder-media-tests");
         std::fs::create_dir_all(&folder).unwrap();
         Self(folder.join(format!("{}-{name}.mp4", std::process::id())))

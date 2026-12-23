@@ -31,8 +31,13 @@ pub const KEY_FRAME_EVERY: i64 = 1;
 /// mode and x264 use the second.
 const AV1_SCALE: u32 = 63;
 const H264_SCALE: u32 = 51;
+/// OBS takes bitrates in steps of this many kilobits. It refuses any other
+/// and leaves the encoder at a default of its own: 10,000 on NVIDIA.
+const KBPS_STEP: u32 = 50;
 /// Intel's encoder takes its bitrates as 16-bit numbers of kilobits.
 const INTEL_MOST_KBPS: u32 = 65_000;
+/// The most OBS's setting for AMD's encoders goes to.
+const AMD_MOST_KBPS: u32 = 100_000;
 
 /// A value for one of an encoder's settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +45,11 @@ pub enum Value {
     Text(&'static str),
     Number(i64),
     Flag(bool),
+}
+
+/// A bitrate as OBS takes it: on its step, and never over what was asked.
+fn bitrate(kbps: u32) -> Value {
+    Value::Number(i64::from((kbps / KBPS_STEP).max(1) * KBPS_STEP))
 }
 
 /// The settings to give the attempt's encoder, by OBS's names for them. An
@@ -55,7 +65,11 @@ pub fn settings(attempt: &Attempt) -> Vec<(&'static str, Value)> {
         false => ((u32::from(attempt.quality) * H264_SCALE + AV1_SCALE / 2) / AV1_SCALE).max(1),
     };
     let quality = Value::Number(i64::from(quality));
-    let top = Value::Number(i64::from(attempt.top_kbps));
+    let top = bitrate(match on {
+        Some(Card::Amd) => attempt.top_kbps.min(AMD_MOST_KBPS),
+        Some(Card::Intel) => attempt.top_kbps.min(INTEL_MOST_KBPS),
+        Some(Card::Nvidia | Card::Processor) | None => attempt.top_kbps,
+    });
     let b_frames = Value::Number(i64::from(attempt.b_frames));
     let mut settings = match on {
         // A single pass and no look-ahead, as in the comparison.
@@ -66,7 +80,7 @@ pub fn settings(attempt: &Attempt) -> Vec<(&'static str, Value)> {
             let mut rate = match attempt.average_kbps {
                 Some(average) => vec![
                     ("rate_control", Value::Text("VBR")),
-                    ("bitrate", Value::Number(i64::from(average))),
+                    ("bitrate", bitrate(average)),
                 ],
                 None => vec![
                     ("rate_control", Value::Text("CQVBR")),
@@ -94,16 +108,13 @@ pub fn settings(attempt: &Attempt) -> Vec<(&'static str, Value)> {
         ],
         // Intel's quality mode, which has no top bitrate and never looks
         // ahead.
-        Some(Card::Intel) => {
-            let top = Value::Number(i64::from(attempt.top_kbps.min(INTEL_MOST_KBPS)));
-            vec![
-                ("rate_control", Value::Text("ICQ")),
-                ("icq_quality", quality),
-                ("max_bitrate", top.clone()),
-                ("bitrate", top),
-                ("bframes", b_frames),
-            ]
-        }
+        Some(Card::Intel) => vec![
+            ("rate_control", Value::Text("ICQ")),
+            ("icq_quality", quality),
+            ("max_bitrate", top.clone()),
+            ("bitrate", top),
+            ("bframes", b_frames),
+        ],
         // x264's "VBR" is its constant quality under a top bitrate.
         Some(Card::Processor) | None => vec![
             ("rate_control", Value::Text("VBR")),
@@ -237,6 +248,8 @@ pub fn failed_encoders(
 
 #[cfg(test)]
 mod tests {
+    use recorder_core::quality::Level;
+
     use super::*;
 
     fn attempt(encoder: &str, b_frames: u8) -> Attempt {
@@ -273,8 +286,8 @@ mod tests {
             [
                 ("rate_control", Value::Text("CQVBR")),
                 ("target_quality", Value::Number(24)),
-                ("bitrate", Value::Number(24_357)),
-                ("max_bitrate", Value::Number(24_357)),
+                ("bitrate", Value::Number(24_350)),
+                ("max_bitrate", Value::Number(24_350)),
                 ("preset", Value::Text("p5")),
                 ("multipass", Value::Text("disabled")),
                 ("lookahead", Value::Flag(false)),
@@ -294,8 +307,8 @@ mod tests {
             settings(&plan[0]),
             [
                 ("rate_control", Value::Text("VBR")),
-                ("bitrate", Value::Number(16_238)),
-                ("max_bitrate", Value::Number(24_357)),
+                ("bitrate", Value::Number(16_200)),
+                ("max_bitrate", Value::Number(24_350)),
                 ("preset", Value::Text("p5")),
                 ("multipass", Value::Text("disabled")),
                 ("lookahead", Value::Flag(false)),
@@ -303,6 +316,48 @@ mod tests {
                 ("keyint_sec", Value::Number(1)),
             ]
         );
+    }
+
+    /// OBS refuses a bitrate that is not on its step or is past its most,
+    /// and the encoder then records at OBS's default: 10,000 on NVIDIA.
+    #[test]
+    fn every_bitrate_is_one_obs_takes() {
+        // (encoder, the most OBS's setting goes to)
+        let encoders = [
+            (NVIDIA[0], 4_294_967),
+            (NVIDIA[1], 4_294_967),
+            (NVIDIA[2], 4_294_967),
+            ("h264_texture_amf", 100_000),
+            ("obs_qsv11_v2", 65_000),
+            ("obs_x264", 10_000_000),
+        ];
+        for (encoder, most) in encoders {
+            for level in [Level::Ultra, Level::High, Level::Balanced, Level::Light] {
+                for size in [(1024, 768), (1920, 1080), (2560, 1440), (3840, 2160)] {
+                    for fps in [30, 60, 120] {
+                        let quality = Quality {
+                            level,
+                            ..Quality::default()
+                        };
+                        let rate = quality.rate(size, fps, codec(encoder));
+                        let settings = settings(&Attempt {
+                            top_kbps: rate.top_kbps,
+                            average_kbps: rate.average_kbps,
+                            ..attempt(encoder, 2)
+                        });
+                        for name in ["bitrate", "max_bitrate"] {
+                            let Some(Value::Number(kbps)) = setting(&settings, name) else {
+                                continue;
+                            };
+                            assert!(
+                                kbps % 50 == 0 && (50..=most).contains(&kbps),
+                                "{encoder} {level:?} {size:?} at {fps}: {name} = {kbps}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -381,7 +436,7 @@ mod tests {
             );
             assert_eq!(
                 setting(&settings, "bitrate"),
-                Some(Value::Number(24_357)),
+                Some(Value::Number(24_350)),
                 "{encoder}"
             );
         }

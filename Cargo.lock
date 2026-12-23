@@ -7969,6 +7969,7 @@ dependencies = [
  "cpal",
  "ffmpeg-next",
  "log",
+ "recorder-core",
  "recorder-media",
 ]
 

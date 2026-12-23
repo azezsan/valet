@@ -8,13 +8,15 @@ use std::time::Duration;
 
 use recorder_media::copy::{self, CopySound, ENCODERS, Outcome, Part, Recipe};
 use recorder_media::testing::{COLOURS, TestCodec, TestPicture, TestVideo};
-use recorder_media::{Codec, DecodeOptions, Decoded, Facts, Picture};
+use recorder_media::{Codec, DecodeOptions, Decoded, Facts, Picture, encoders};
 
 /// A folder for one test's copies, deleted when dropped.
 struct Folder(PathBuf);
 
 impl Folder {
     fn new(name: &str) -> Self {
+        // Tests run at once, and so do their encoders.
+        encoders::before_media_foundation(recorder_core::platform::hold_media_foundation);
         let folder = std::env::temp_dir()
             .join("recorder-media-copies")
             .join(format!("{}-{name}", std::process::id()));
@@ -139,17 +141,24 @@ fn a_re_encoded_copy_keeps_the_recording_s_colours() {
     }
     .make();
     // As large as the recording, and so small that a player would guess
-    // other colours for it.
-    for (width, height) in [(1280, 720), (320, 180)] {
-        let to = folder.file(&format!("{width}.mp4"));
+    // other colours for it. The processor's encoder keeps a flat colour as
+    // it is. The one this PC has may not: Windows's own came out 5 darker.
+    // Colours read by the wrong weights are 19 off.
+    let sizes = [(1280, 720), (320, 180)];
+    for ((width, height), (on_the_processor, off)) in sizes
+        .into_iter()
+        .flat_map(|size| [(size, (true, 4)), (size, (false, 8))])
+    {
+        let to = folder.file(&format!("{width}-{on_the_processor}.mp4"));
         let recipe = Recipe {
             width,
             height,
             video_bits: 2_000_000,
+            on_the_processor,
             ..small(CopySound::Silent)
         };
 
-        copy::encode(
+        let outcome = copy::encode(
             video.path(),
             part(0., 1.),
             &recipe,
@@ -164,8 +173,11 @@ fn a_re_encoded_copy_keeps_the_recording_s_colours() {
         let shown = &picture.bgra[middle..middle + 3];
         let [r, g, b] = colour;
         assert!(
-            shown.iter().zip([b, g, r]).all(|(a, b)| a.abs_diff(b) <= 4),
-            "{width}x{height}: {shown:?}"
+            shown
+                .iter()
+                .zip([b, g, r])
+                .all(|(a, b)| a.abs_diff(b) <= off),
+            "{width}x{height}: {shown:?}, {outcome:?}"
         );
     }
 }
