@@ -16,7 +16,27 @@ use recorder_core::recorder_process::{Notice, RecorderProcess};
 
 const WAIT: Duration = Duration::from_secs(60);
 
+/// Prints the recorder process's log: it says what Windows and OBS took of
+/// what they were asked, which no test here can judge.
+struct Printed;
+
+impl log::Log for Printed {
+    fn enabled(&self, _: &log::Metadata) -> bool {
+        true
+    }
+
+    fn log(&self, record: &log::Record) {
+        println!("{}: {}", record.level(), record.args());
+    }
+
+    fn flush(&self) {}
+}
+
 fn recorder_process() -> RecorderProcess {
+    // Refused when an earlier test of this run set it already.
+    if log::set_logger(&Printed).is_ok() {
+        log::set_max_level(log::LevelFilter::Info);
+    }
     RecorderProcess::new(env!("CARGO_BIN_EXE_recorder-process"))
 }
 

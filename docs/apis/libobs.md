@@ -248,7 +248,7 @@ Read from OBS 32.1.0's source (`plugins/obs-ffmpeg/obs-ffmpeg-mux.c`, the output
 
 ## What a first run must show
 
-CI's `recorder` job runs `crates/recorder/tests/record.rs` on a Windows runner and puts each step's outcome in the job summary. No step can fail the job yet.
+CI's `recorder` job runs `crates/recorder/tests/record.rs` on a Windows runner and puts each step's outcome in the job summary. The recorder process's log is printed with each step: it says which settings OBS took and what Windows granted. No step can fail the job yet.
 
 1. **OBS's engine comes up**: the process answers `ready`. If it does not, the reason is in the `engine_failed` event the test prints. A runner has no graphics card, so Direct3D 11 may refuse.
 2. **Three seconds become a normal MP4**: one video track, five sound tracks (the full mix and the four standard sound rows), a picture size, a stated length of 2 to 6 s, and no fragments at the top level. On a runner the encoder should be `obs_x264`. A runner has no sound device; the tracks are written all the same, and the log may say OBS would not capture the microphone.
