@@ -508,7 +508,10 @@ pub fn file_with_other_names(name: &Path) -> Option<super::FileOnDisk> {
     unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut facts) }.ok()?;
     let whole = |high: u32, low: u32| u64::from(high) << 32 | u64::from(low);
     let number = whole(facts.nFileIndexHigh, facts.nFileIndexLow);
-    (facts.nNumberOfLinks > 1 && number != 0).then(|| {
+    // What a disk answers when it has no number of this size for the file:
+    // 0, or on ReFS all ones.
+    let numbered = number != 0 && number != u64::MAX;
+    (facts.nNumberOfLinks > 1 && numbered).then(|| {
         (
             u64::from(facts.dwVolumeSerialNumber),
             number,

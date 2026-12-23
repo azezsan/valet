@@ -122,10 +122,10 @@ pub(crate) fn move_without_replacing(from: &Path, to: &Path) -> io::Result<()> {
             // The file is whole under its new name either way. Windows
             // refuses to remove a name while a program that does not allow
             // it has the file open, as FFmpeg does for a thumbnail. The
-            // library leaves such a name out, and removes it once it can
-            // (`library::one_name_each`).
+            // library leaves a recording's old name out, and removes it once
+            // it can (`library::actions::one_name_each`).
             if let Err(e) = fs::remove_file(from) {
-                log::info!("{from:?} is in use, and stays a second name of {to:?} for now: {e}");
+                log::warn!("could not remove {from:?} after naming it: {e}");
             }
             Ok(())
         }

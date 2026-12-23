@@ -241,19 +241,30 @@ pub(super) fn one_name_each(index: &mut Index, mut files: Vec<File>) -> Vec<File
             continue;
         };
         files.retain(|file| file.path != old_name);
-        let kept = index.is_kept(&old_name);
+        // First, so that a recording the user kept is never without the
+        // mark, which is what keeps it from the retention rules.
+        if let Err(e) = move_kept_mark(index, &old_name, &filed) {
+            log::warn!("{old_name:?} stays, its kept mark could not be moved: {e}");
+            continue;
+        }
         match fs::remove_file(&old_name) {
             Ok(()) => log::info!("removed {old_name:?}, a second name of {filed:?}"),
+            Err(e) if platform::is_in_use(&e) => log::debug!("{old_name:?} is still in use"),
             Err(e) => {
-                log::debug!("{old_name:?} is still in use: {e}");
-                continue;
+                log::warn!("could not remove {old_name:?}, a second name of {filed:?}: {e}");
             }
-        }
-        if kept && let Err(e) = index.keep(&filed, true) {
-            log::warn!("{filed:?} could not be marked as kept: {e}");
         }
     }
     files
+}
+
+fn move_kept_mark(index: &mut Index, from: &Path, to: &Path) -> Result<(), String> {
+    if index.is_kept(from)? {
+        index.keep(to, true)?;
+        // Or the next listing would mark `to` again after the user let it go.
+        index.keep(from, false)?;
+    }
+    Ok(())
 }
 
 /// True if both paths name one file, as two spellings of a name do on a
@@ -682,6 +693,21 @@ mod tests {
 
         assert_eq!(items.len(), 1);
         assert_eq!((&items[0].path, items[0].kept), (&filed, true));
+    }
+
+    #[test]
+    fn a_recording_let_go_while_it_is_in_use_is_not_kept_again() {
+        let mut f = Fixture::new();
+        let (filed, old_name) = under_two_names(&f);
+        f.index.keep(&old_name, true).unwrap();
+        let open = platform::keep_name(&old_name).unwrap();
+        assert!(f.items()[0].kept);
+
+        f.index.keep(&filed, false).unwrap();
+
+        assert!(!f.items()[0].kept);
+        drop(open);
+        assert!(!f.items()[0].kept);
     }
 
     #[test]

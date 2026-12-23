@@ -327,13 +327,14 @@ impl Index {
     }
 
     /// Whether `file` is marked as kept.
-    pub(super) fn is_kept(&self, file: &Path) -> bool {
+    pub(super) fn is_kept(&self, file: &Path) -> Result<bool, String> {
         let kept = self.db.query_row(
             "SELECT kept FROM items WHERE path = ?1",
             [row_path(file)],
             |row| row.get(0),
         );
-        kept.unwrap_or(false)
+        let kept = kept.optional().map_err(|e| e.to_string())?;
+        Ok(kept.unwrap_or(false))
     }
 
     /// The file at `from` is now at `to`: everything the index holds about
