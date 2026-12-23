@@ -159,6 +159,13 @@ pub fn is_in_use(error: &io::Error) -> bool {
     imp::is_in_use(error)
 }
 
+/// Keeps `file`'s name from being removed until the answer is dropped, as a
+/// program that has it open does on Windows.
+#[cfg(test)]
+pub(crate) fn keep_name(file: &Path) -> io::Result<impl Drop + use<>> {
+    imp::keep_name(file)
+}
+
 /// Keeps the PC from going to sleep or turning its screen off, or lets it
 /// again. Windows holds this for the calling thread, so both calls must
 /// come from the same one.

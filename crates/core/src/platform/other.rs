@@ -63,6 +63,31 @@ pub fn is_hidden(_file: &std::fs::Metadata) -> bool {
     false
 }
 
+/// Keeps `file`'s name from being removed until the answer is dropped. An
+/// open file does not do that here, so its folder is made read-only.
+#[cfg(test)]
+pub fn keep_name(file: &Path) -> io::Result<KeptName> {
+    let folder = file.parent().unwrap_or(file).to_path_buf();
+    let before = std::fs::metadata(&folder)?.permissions();
+    let mut read_only = before.clone();
+    read_only.set_readonly(true);
+    std::fs::set_permissions(&folder, read_only)?;
+    Ok(KeptName { folder, before })
+}
+
+#[cfg(test)]
+pub struct KeptName {
+    folder: PathBuf,
+    before: std::fs::Permissions,
+}
+
+#[cfg(test)]
+impl Drop for KeptName {
+    fn drop(&mut self) {
+        let _ = std::fs::set_permissions(&self.folder, self.before.clone());
+    }
+}
+
 /// On macOS the bin is the user's Trash, so that the app can be tried
 /// there. A file on another disk than the Trash is refused, as Windows's
 /// bin refuses a file too big for it. Elsewhere there is no bin.

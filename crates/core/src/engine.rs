@@ -576,6 +576,7 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
         // No clip of this run can be in a folder taken up just now.
         if self.clip.is_none() && !self.is_recovering() && !folder.is_empty() {
             remove_unfinished_clips(Path::new(&folder));
+            recording_name::remove_second_names(Path::new(&folder));
         }
     }
 
@@ -3711,6 +3712,24 @@ mod tests {
         left.sort();
         assert_eq!(left, [".hidden.mp4", "kept.mp4"]);
         assert!(!other.join(".clip-1796756580-1.mp4").exists());
+    }
+
+    #[test]
+    fn the_name_a_recording_had_before_it_was_filed_is_removed_at_start() {
+        let mut f = replaying();
+        let other = f.recordings.parent().unwrap().join("other videos");
+        let game = other.join("Hollow Mole");
+        fs::create_dir_all(&game).unwrap();
+        let filed = game.join("Hollow Mole 2026-12-08 19-03-00.mp4");
+        fs::write(&filed, b"video").unwrap();
+        let first_name = other.join("recording-1796756580.mp4");
+        fs::hard_link(&filed, &first_name).unwrap();
+
+        f.change_settings(|s| s.recordings_folder = Some(other.to_string_lossy().into()));
+        f.run(1);
+
+        assert!(!first_name.exists());
+        assert_eq!(fs::read(&filed).unwrap(), b"video");
     }
 
     #[test]

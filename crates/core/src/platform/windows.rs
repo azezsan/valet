@@ -491,6 +491,18 @@ pub fn is_hidden(file: &std::fs::Metadata) -> bool {
     file.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0
 }
 
+/// Keeps `file`'s name from being removed until the answer is dropped, by
+/// having it open as FFmpeg does: others may read and write it, not delete.
+#[cfg(test)]
+pub fn keep_name(file: &Path) -> io::Result<std::os::windows::io::OwnedHandle> {
+    const FILE_SHARE_READ_WRITE: u32 = 0x1 | 0x2;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ_WRITE)
+        .open(file)?;
+    Ok(file.into())
+}
+
 pub fn disk_space(path: &Path) -> Option<DiskSpace> {
     let path = wide(path);
     let (mut free, mut total) = (0u64, 0u64);
