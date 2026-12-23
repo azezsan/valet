@@ -63,6 +63,12 @@ pub fn is_hidden(_file: &std::fs::Metadata) -> bool {
     false
 }
 
+pub fn file_with_other_names(name: &Path) -> Option<super::FileOnDisk> {
+    use std::os::unix::fs::MetadataExt;
+    let file = std::fs::symlink_metadata(name).ok()?;
+    (file.is_file() && file.nlink() > 1).then(|| (file.dev(), file.ino(), file.len()))
+}
+
 /// Keeps `file`'s name from being removed until the answer is dropped. An
 /// open file does not do that here, so its folder is made read-only.
 #[cfg(test)]

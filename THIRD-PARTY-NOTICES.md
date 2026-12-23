@@ -42,12 +42,6 @@ Not taken from Kairos: its name, its logo, its artwork, its sounds and its trans
 - **Source**: <https://github.com/notify-rs/notify> at 9.0.
 - **Licence**: CC0 1.0.
 
-## same-file
-
-- **What**: tells whether two names are one file, before the name a recording had is removed.
-- **Source**: <https://github.com/BurntSushi/same-file> at 1.0.
-- **Licence**: MIT or Unlicense.
-
 ## image
 
 - **What**: reads screenshots and writes the library's thumbnails, and decodes the tray icon.

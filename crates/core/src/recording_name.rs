@@ -20,14 +20,12 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
-use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use jiff::Timestamp;
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
 use regex::Regex;
-use same_file::is_same_file;
 
 use crate::game::DEADLOCK;
 use crate::recognise::clean_name;
@@ -36,11 +34,6 @@ use crate::recognise::clean_name;
 const MOST_PARTS: u32 = 99;
 /// The folder and name of a game whose own name leaves nothing usable.
 const UNNAMED_GAME: &str = "Game";
-/// How often, and for how long, the name a file had is tried to be removed
-/// while something has the file open. A recording's that is still there
-/// after that is removed at the next start ([`remove_second_names`]).
-const REMOVE_EVERY: Duration = Duration::from_millis(500);
-const REMOVE_FOR: Duration = Duration::from_secs(10 * 60);
 /// The word before a match id in a name.
 const MATCH_WORD: &str = "match";
 
@@ -111,6 +104,14 @@ pub fn file(
     None
 }
 
+/// Whether `name` is one the built-in recorder gives a recording until it is
+/// filed: `recording-1796756580.mp4`.
+pub(crate) fn is_not_filed_yet(name: &str) -> bool {
+    static WORKING_NAME: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^recording-\d+(-\d+)?\.mp4$").expect("the pattern is valid"));
+    WORKING_NAME.is_match(name)
+}
+
 /// Renames `from` to `to`, failing with `AlreadyExists` when something is
 /// at `to`. A plain rename would replace it, on Windows too.
 pub(crate) fn move_without_replacing(from: &Path, to: &Path) -> io::Result<()> {
@@ -120,10 +121,11 @@ pub(crate) fn move_without_replacing(from: &Path, to: &Path) -> io::Result<()> {
         Ok(()) => {
             // The file is whole under its new name either way. Windows
             // refuses to remove a name while a program that does not allow
-            // it has the file open, as FFmpeg does for a thumbnail.
+            // it has the file open, as FFmpeg does for a thumbnail. The
+            // library leaves such a name out, and removes it once it can
+            // (`library::one_name_each`).
             if let Err(e) = fs::remove_file(from) {
-                log::info!("{from:?} could not be removed yet, trying again: {e}");
-                remove_when_free(from.to_path_buf(), to.to_path_buf());
+                log::info!("{from:?} is in use, and stays a second name of {to:?} for now: {e}");
             }
             Ok(())
         }
@@ -136,75 +138,6 @@ pub(crate) fn move_without_replacing(from: &Path, to: &Path) -> io::Result<()> {
             fs::rename(from, to)
         }
     }
-}
-
-/// Keeps trying, in the background, to remove `name` as a second name of the
-/// file at `kept`.
-fn remove_when_free(name: PathBuf, kept: PathBuf) {
-    thread::spawn(move || {
-        for _ in 0..REMOVE_FOR.as_millis() / REMOVE_EVERY.as_millis() {
-            thread::sleep(REMOVE_EVERY);
-            // Whatever became of either name meanwhile, only a second name
-            // of a file that is still there is ever removed.
-            match is_same_file(&name, &kept) {
-                Ok(true) if fs::remove_file(&name).is_err() => {}
-                Err(e) if e.kind() != io::ErrorKind::NotFound => {}
-                _ => return,
-            }
-        }
-        log::warn!("{name:?} stayed open, and is still a second name of {kept:?}");
-    });
-}
-
-/// Removes the names recordings had before they were filed, where one
-/// stayed: a recording listed twice, whose space deleting one of the two
-/// does not give back. A recording that was never filed has no other name,
-/// and is left alone.
-pub fn remove_second_names(root: &Path) {
-    static FIRST_NAME: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^recording-\d+(-\d+)?\.").expect("the pattern is valid"));
-    let (files, folders) = files_and_folders(root);
-    let first_names: Vec<_> = files
-        .into_iter()
-        .filter(|file| {
-            file.file_name()
-                .is_some_and(|name| FIRST_NAME.is_match(&name.to_string_lossy()))
-        })
-        .collect();
-    if first_names.is_empty() {
-        return;
-    }
-    let filed: Vec<_> = folders
-        .iter()
-        .flat_map(|folder| files_and_folders(folder).0)
-        .collect();
-    for name in first_names {
-        let Some(kept) = filed
-            .iter()
-            .find(|kept| is_same_file(kept, &name).unwrap_or(false))
-        else {
-            continue;
-        };
-        match fs::remove_file(&name) {
-            Ok(()) => log::info!("removed {name:?}, a second name of {kept:?}"),
-            Err(e) => log::warn!("could not remove {name:?}, a second name of {kept:?}: {e}"),
-        }
-    }
-}
-
-/// The files and the folders in `folder`. A link to either is neither: a
-/// file reached through a link has no name of its own there, and removing
-/// the one it does have would lose it.
-fn files_and_folders(folder: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
-    let (mut files, mut folders) = (Vec::new(), Vec::new());
-    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
-        match entry.file_type() {
-            Ok(kind) if kind.is_file() => files.push(entry.path()),
-            Ok(kind) if kind.is_dir() => folders.push(entry.path()),
-            _ => {}
-        }
-    }
-    (files, folders)
 }
 
 /// Where a screenshot taken at `taken` goes: in the game's folder inside
@@ -459,66 +392,6 @@ mod tests {
 
         let folder = root.path().join("Deadlock");
         assert_eq!(fs::read_dir(folder).unwrap().count(), 0);
-    }
-
-    #[test]
-    fn a_recording_open_while_it_is_named_loses_its_first_name_once_it_is_free() {
-        let root = tempfile::tempdir().unwrap();
-        let raw = recording(root.path(), b"video");
-        fs::create_dir_all(root.path().join("Deadlock")).unwrap();
-        let open = crate::platform::keep_name(&raw).unwrap();
-
-        let filed = file_it(&raw, None).unwrap();
-
-        assert!(raw.exists(), "nothing kept the name");
-        assert_eq!(fs::read(&filed).unwrap(), b"video");
-        drop(open);
-        let since = std::time::Instant::now();
-        while raw.exists() && since.elapsed() < Duration::from_secs(20) {
-            thread::sleep(Duration::from_millis(20));
-        }
-        assert!(!raw.exists());
-        assert_eq!(fs::read(&filed).unwrap(), b"video");
-    }
-
-    #[test]
-    fn only_a_second_name_of_a_filed_recording_is_removed() {
-        let root = tempfile::tempdir().unwrap();
-        let folder = root.path().join("Deadlock");
-        fs::create_dir_all(&folder).unwrap();
-        let filed = folder.join("Deadlock 2026-12-08 19-03-00 match 81038409.mp4");
-        fs::write(&filed, b"video").unwrap();
-        let second = root.path().join("recording-1796756580.mp4");
-        fs::hard_link(&filed, &second).unwrap();
-        // Never filed, and as it happens the same video.
-        let unfiled = root.path().join("recording-1796756581-1.mp4");
-        fs::write(&unfiled, b"video").unwrap();
-        // A second name the user gave.
-        let users = root.path().join("the pentakill.mp4");
-        fs::hard_link(&filed, &users).unwrap();
-
-        remove_second_names(root.path());
-
-        assert!(!second.exists());
-        for kept in [&filed, &unfiled, &users] {
-            assert_eq!(fs::read(kept).unwrap(), b"video", "{kept:?}");
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_recording_reached_through_a_link_keeps_its_only_name() {
-        use std::os::unix::fs::symlink;
-        let root = tempfile::tempdir().unwrap();
-        let only = recording(root.path(), b"video");
-        let folder = root.path().join("Deadlock");
-        fs::create_dir_all(&folder).unwrap();
-        symlink(&only, folder.join("a link to it.mp4")).unwrap();
-        symlink(root.path(), root.path().join("a link to the folder")).unwrap();
-
-        remove_second_names(root.path());
-
-        assert_eq!(fs::read(&only).unwrap(), b"video");
     }
 
     #[test]

@@ -159,6 +159,18 @@ pub fn is_in_use(error: &io::Error) -> bool {
     imp::is_in_use(error)
 }
 
+/// Which file on which disk a name leads to: the disk, the file's number on
+/// it, and its size.
+pub(crate) type FileOnDisk = (u64, u64, u64);
+
+/// The file behind `name`, if the disk says it has other names too (hard
+/// links), so that removing this one leaves the file whole. `None` for a
+/// file with one name, for a link to a file, and when the disk cannot tell:
+/// the disks some cloud drives make up give every file the number 0.
+pub(crate) fn file_with_other_names(name: &Path) -> Option<FileOnDisk> {
+    imp::file_with_other_names(name)
+}
+
 /// Keeps `file`'s name from being removed until the answer is dropped, as a
 /// program that has it open does on Windows.
 #[cfg(test)]
@@ -424,6 +436,33 @@ pub(crate) fn sdr_white_nits(level: u32) -> u32 {
     match level {
         0 => SDR_WHITE_NITS,
         level => (u64::from(level) * 80 / 1000).clamp(80, 480) as u32,
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_file_with_two_names_has_other_names() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = |name: &str| folder.path().join(name);
+        std::fs::write(path("one"), b"video").unwrap();
+        assert_eq!(file_with_other_names(&path("one")), None);
+
+        std::fs::hard_link(path("one"), path("two")).unwrap();
+        let file = file_with_other_names(&path("one"));
+        assert!(file.is_some());
+        assert_eq!(file_with_other_names(&path("two")), file);
+
+        // Another file with two names is another file.
+        std::fs::write(path("three"), b"video").unwrap();
+        std::fs::hard_link(path("three"), path("four")).unwrap();
+        assert_ne!(file_with_other_names(&path("three")), file);
+
+        std::fs::remove_file(path("two")).unwrap();
+        assert_eq!(file_with_other_names(&path("one")), None);
+        assert_eq!(file_with_other_names(&path("gone")), None);
     }
 }
 
