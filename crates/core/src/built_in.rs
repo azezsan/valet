@@ -2140,6 +2140,16 @@ impl<L: ProcessLink, P: Pc> Recorder for BuiltInRecorder<L, P> {
         }
     }
 
+    /// With no game to record the recorder process lets go of the
+    /// microphone and of every app's sound.
+    fn game_closed(&mut self) {
+        self.follows = None;
+        if matches!(self.process, Process::Ready { .. }) {
+            // A process that is gone says so itself.
+            let _ = self.link.send(&Command::Follow { game: None });
+        }
+    }
+
     fn set_recordings_folder(&mut self, folder: &Path) {
         self.folder = folder.to_path_buf();
     }
@@ -3046,6 +3056,13 @@ mod tests {
             process: "eldenring.exe".into(),
             steam_app_id: None,
         });
+        assert_eq!(f.sent(&follow("eldenring.exe")), 1);
+
+        // It closed: there is no game, and a new process hears of none.
+        f.recorder.game_closed();
+        assert_eq!(f.sent(&Command::Follow { game: None }), 1);
+        f.process_dies();
+        f.run(10);
         assert_eq!(f.sent(&follow("eldenring.exe")), 1);
     }
 

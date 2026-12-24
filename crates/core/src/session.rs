@@ -762,6 +762,7 @@ impl<R: Recorder, W: GameWindow> Session<R, W> {
         }
         self.current = None;
         self.end_play_session();
+        self.recorder.game_closed();
     }
 }
 
@@ -885,6 +886,13 @@ mod tests {
         assert_eq!(s.recorder().following, None);
         s.on_game(&DEADLOCK);
         assert_eq!(s.recorder().following.as_deref(), Some("Deadlock"));
+
+        // Until it closed, which takes more than one missed look.
+        s.on_running(true);
+        s.on_running(false);
+        assert_eq!(s.recorder().following.as_deref(), Some("Deadlock"));
+        s.on_running(false);
+        assert_eq!(s.recorder().following, None);
     }
 
     #[test]

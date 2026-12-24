@@ -635,6 +635,11 @@ impl Drop for Player {
 }
 
 impl SoundFeed {
+    /// Whether the player plays, rather than being paused or at its end.
+    pub fn is_playing(&self) -> bool {
+        self.0.settled(Instant::now()).playing
+    }
+
     /// Fills `out` with the next samples to be heard, or silence when the
     /// player is paused or has none. A device calls this from its own
     /// thread each time it wants more, saying how long it takes

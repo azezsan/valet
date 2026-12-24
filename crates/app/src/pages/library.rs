@@ -3405,6 +3405,53 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_cards_have_the_keyboard_after_the_share_panel(cx: &mut TestAppContext) {
+        let f = Fixture::new();
+        f.put_video("Deadlock/a.mp4", HOUR);
+        f.start(cx);
+        click_on_card(0, share_id(0), cx);
+        until("opened the panel", cx, |cx| {
+            is_shown(crate::share::PANEL, cx)
+        });
+
+        press("escape", cx);
+        assert!(!is_shown(crate::share::PANEL, cx));
+        press("secondary-a", cx);
+
+        assert!(shown(BAR_TEXT, cx).starts_with("1 selected"));
+
+        // And after the phone's card, which has a panel under it.
+        click_on_card(0, share_id(0), cx);
+        until("opened the panel", cx, |cx| {
+            is_shown(crate::share::PANEL, cx)
+        });
+        click(crate::share::phone::TILE, cx);
+        assert!(is_shown(crate::share::phone::CARD, cx));
+        press("escape", cx);
+        press("escape", cx);
+        assert!(!is_shown(crate::share::PANEL, cx));
+        press("escape", cx);
+        assert!(!is_shown(BAR_TEXT, cx), "Escape did not reach the cards");
+    }
+
+    #[gpui_kit::test]
+    fn the_share_panel_keeps_the_keyboard_when_the_player_under_it_closes(cx: &mut TestAppContext) {
+        let f = Fixture::new();
+        f.put_video("Deadlock/a.mp4", HOUR);
+        f.start(cx);
+        click(card_id(0), cx);
+        press("s", cx);
+        assert!(is_shown(crate::share::PANEL, cx));
+
+        cx.update(player::close);
+        cx.run_until_parked();
+        assert!(!is_shown(player::PLAYER, cx));
+        press("escape", cx);
+
+        assert!(!is_shown(crate::share::PANEL, cx));
+    }
+
+    #[gpui_kit::test]
     fn a_card_is_not_under_the_pointer_any_more_after_the_player(cx: &mut TestAppContext) {
         let f = Fixture::new();
         f.put_video("Deadlock/a.mp4", HOUR);

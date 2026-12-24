@@ -96,6 +96,12 @@ pub trait Engine {
         Vec::new()
     }
 
+    /// Whether sound is to be captured from now on: while a game is
+    /// followed, and while something is recorded or kept. The rest of the
+    /// day no microphone is open. Only called when it changes, the first
+    /// time with `true`. An engine that records no sound has nothing to do.
+    fn listen(&mut self, _listening: bool) {}
+
     /// The sound rows to record from now on, and the executable name of
     /// the game the Game row is for. Levels and mutes apply at once. An
     /// engine that records no sound has nothing to do.
@@ -275,8 +281,13 @@ pub fn serve<E: Engine>(
 
     let mut recording: Option<PathBuf> = None;
     let mut replay = Replay::default();
+    let mut followed = false;
+    let mut listening = false;
     let mut ticked = Instant::now();
     loop {
+        // After whatever the last command or tick changed.
+        let needed = followed || recording.is_some() || replay.keeping.is_some();
+        listen(&mut engine, &mut listening, needed);
         let line = match commands.next(TICK.saturating_sub(ticked.elapsed())) {
             Next::Line(line) => Some(line),
             Next::Quiet => None,
@@ -299,6 +310,8 @@ pub fn serve<E: Engine>(
                 reason: "a recording is already running".into(),
             }),
             Command::Start { file, video } => {
+                // Before the file begins, so that its sound does too.
+                listen(&mut engine, &mut listening, true);
                 let outcome = engine.start(&file, &video);
                 for (encoder, reason) in engine.failed_encoders() {
                     say(Event::EncoderFailed { encoder, reason });
@@ -325,7 +338,10 @@ pub fn serve<E: Engine>(
                     Err(reason) => Event::StopFailed { reason },
                 },
             }),
-            Command::Follow { game } => engine.follow(game),
+            Command::Follow { game } => {
+                followed = game.is_some();
+                engine.follow(game);
+            }
             Command::Progress => {
                 say(Event::Progress {
                     frames: match recording {
@@ -405,6 +421,7 @@ pub fn serve<E: Engine>(
                 said.into_iter().for_each(&mut say);
             }
             Command::Replay { keep: Some(keep) } => {
+                listen(&mut engine, &mut listening, true);
                 replay
                     .keep(&mut engine, keep)
                     .into_iter()
@@ -443,6 +460,14 @@ pub fn serve<E: Engine>(
         .drop(&mut engine, "the recorder process is ending")
         .into_iter()
         .for_each(&mut say);
+}
+
+/// Has `engine` listen, or stop listening, if that is a change.
+fn listen(engine: &mut impl Engine, listening: &mut bool, needed: bool) {
+    if *listening != needed {
+        *listening = needed;
+        engine.listen(needed);
+    }
 }
 
 // Instant replay (#81).
@@ -644,6 +669,8 @@ mod tests {
         hears_the_app: bool,
         /// Its frame counters, if it keeps any.
         counts: Option<FrameCounts>,
+        /// `asked` tells of starts and stops of listening too.
+        says_when_it_listens: bool,
         replay_fails: bool,
         /// How many times it is asked about a clip before it is whole.
         clip_takes: u32,
@@ -711,6 +738,12 @@ mod tests {
 
         fn frame_counts(&mut self) -> Option<FrameCounts> {
             self.counts
+        }
+
+        fn listen(&mut self, listening: bool) {
+            if self.says_when_it_listens {
+                self.asked.borrow_mut().push(format!("listen {listening}"));
+            }
         }
 
         fn sound(&mut self, sound: SoundSettings, game: Option<String>) {
@@ -1188,7 +1221,10 @@ mod tests {
 
     #[test]
     fn the_engine_is_told_which_game_to_capture() {
-        let engine = FakeEngine::default();
+        let engine = FakeEngine {
+            says_when_it_listens: true,
+            ..FakeEngine::default()
+        };
         let asked = engine.asked.clone();
         let game = FollowedGame {
             process: "deadlock.exe".into(),
@@ -1203,9 +1239,73 @@ mod tests {
             ],
         );
 
-        assert_eq!(*asked.borrow(), ["follow deadlock.exe", "follow nothing"]);
+        assert_eq!(
+            *asked.borrow(),
+            [
+                "follow deadlock.exe",
+                "listen true",
+                "follow nothing",
+                "listen false"
+            ]
+        );
         // Not answered.
         assert_eq!(events, [ready()]);
+    }
+
+    #[test]
+    fn a_recording_without_a_game_is_listened_to_from_before_it_starts_until_it_ends() {
+        let engine = FakeEngine {
+            says_when_it_listens: true,
+            ..FakeEngine::default()
+        };
+        let asked = engine.asked.clone();
+
+        served(engine, &[start("a.mp4"), Command::Stop]);
+
+        assert_eq!(
+            *asked.borrow(),
+            [
+                "listen true",
+                "start a.mp4 in 0 ways",
+                "stop",
+                "listen false"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_recording_that_goes_on_after_its_game_closed_is_still_listened_to() {
+        let engine = FakeEngine {
+            says_when_it_listens: true,
+            ..FakeEngine::default()
+        };
+        let asked = engine.asked.clone();
+        let game = FollowedGame {
+            process: "deadlock.exe".into(),
+            sure: true,
+        };
+
+        served(
+            engine,
+            &[
+                Command::Follow { game: Some(game) },
+                start("a.mp4"),
+                Command::Follow { game: None },
+                Command::Stop,
+            ],
+        );
+
+        assert_eq!(
+            *asked.borrow(),
+            [
+                "follow deadlock.exe",
+                "listen true",
+                "start a.mp4 in 0 ways",
+                "follow nothing",
+                "stop",
+                "listen false"
+            ]
+        );
     }
 
     #[test]

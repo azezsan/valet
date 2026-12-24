@@ -88,6 +88,29 @@ impl SoundSources {
         self.apply(context, scene);
     }
 
+    /// Starts capturing what the rows ask for, or lets go of every device
+    /// and app. Returns once the captures are made, so a recording started
+    /// next has them from its beginning.
+    pub fn listen(&mut self, context: &ObsContext, scene: &mut ObsSceneRef, listening: bool) {
+        log::info!(
+            "{} to sound",
+            if listening {
+                "listening"
+            } else {
+                "no longer listening"
+            }
+        );
+        self.mixer.listen(listening);
+        if listening {
+            self.tick(context, scene);
+        } else {
+            // Not a word about apps that could not be captured: none is
+            // asked for any more.
+            self.told = (false, Vec::new());
+            self.apply(context, scene);
+        }
+    }
+
     /// Whether all PC sound stands in just now. The app's own sounds are in
     /// it, which no app capture can leave out.
     pub fn hears_the_app(&self) -> bool {

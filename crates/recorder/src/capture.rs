@@ -218,8 +218,8 @@ impl Obs {
             .scene("recording", Some(0))
             .map_err(explain("no scene"))?;
         let mut picture = Picture::new(&context, &mut scene)?;
-        // The sound captures come with the first tick, and follow the
-        // sound rows once the app has sent them.
+        // The sound captures come once there is something to listen for,
+        // and follow the sound rows once the app has sent them.
         let sound = SoundSources::new(&context);
         // Once now, so the first recording does not begin on the method the
         // screen capture is made with.
@@ -742,6 +742,10 @@ impl Engine for Obs {
     fn tick(&mut self) -> Vec<Event> {
         self.sound.tick(&self.context, &mut self.scene);
         self.picture.tick().into_iter().collect()
+    }
+
+    fn listen(&mut self, listening: bool) {
+        self.sound.listen(&self.context, &mut self.scene, listening);
     }
 
     fn sound(&mut self, sound: SoundSettings, game: Option<String>) {

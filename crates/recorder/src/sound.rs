@@ -5,6 +5,10 @@
 //! for.
 //!
 //! The rules:
+//! - Nothing is listened to until [`Mixer::listen`] says so, which is while
+//!   a game is followed or something is recorded or kept. An open
+//!   microphone keeps a PC from going to sleep by itself, and Windows shows
+//!   it as in use.
 //! - Sound is captured app by app, so each sound is recorded once. Every
 //!   app that plays sound goes to exactly one sound row: a row added for
 //!   that app, else the Game row if it is the game, else the Voice chat row
@@ -164,6 +168,8 @@ pub fn wait_before_try(failures: u32) -> Duration {
 /// Holds the sound rows, what the PC was last seen doing and which app
 /// captures are failing, and says what to capture.
 pub struct Mixer {
+    /// Whether anything is to be captured at all.
+    listening: bool,
     settings: SoundSettings,
     /// The game's executable name, in lower case.
     game: Option<String>,
@@ -178,6 +184,7 @@ impl Mixer {
     /// `own` names the app's own executables, whose sounds are left out.
     pub fn new(own: &[&str]) -> Self {
         Self {
+            listening: false,
             settings: SoundSettings::default(),
             game: None,
             own: own.iter().map(|exe| exe.to_lowercase()).collect(),
@@ -199,8 +206,20 @@ impl Mixer {
         self.game = game.map(str::to_lowercase);
     }
 
+    /// Starts or stops listening. What the PC did before says nothing of
+    /// what it does now, so a start is due a look at once.
+    pub fn listen(&mut self, listening: bool) {
+        if self.listening != listening {
+            self.listening = listening;
+            self.looked_at = None;
+        }
+    }
+
     /// Whether it is time to look at the PC again.
     pub fn look_due(&self, now: Duration) -> bool {
+        if !self.listening {
+            return false;
+        }
         self.looked_at
             .is_none_or(|at| now.saturating_sub(at) >= LOOK_EVERY)
     }
@@ -260,6 +279,9 @@ impl Mixer {
 
     /// What to capture, from the rows and the last look at the PC.
     pub fn plan(&self) -> Plan {
+        if !self.listening {
+            return Plan::default();
+        }
         let mut captured = Vec::new();
         let mut missing = Vec::new();
         for app in self.wanted_apps() {
@@ -426,8 +448,30 @@ mod tests {
     fn mixer(pc: Pc) -> Mixer {
         let mut mixer = Mixer::new(&["valet.exe", "recorder-process.exe"]);
         mixer.set(SoundSettings::default(), Some(GAME));
+        mixer.listen(true);
         mixer.look(pc, secs(0));
         mixer
+    }
+
+    #[test]
+    fn nothing_is_captured_until_there_is_something_to_listen_for() {
+        let mut mixer = Mixer::new(&["valet.exe"]);
+        mixer.set(SoundSettings::default(), Some(GAME));
+
+        // The PC is not even looked at.
+        assert!(!mixer.look_due(secs(60)));
+        assert_eq!(mixer.plan(), Plan::default());
+
+        mixer.listen(true);
+        assert!(mixer.look_due(secs(60)));
+        mixer.look(pc(&[GAME]), secs(60));
+        assert_eq!(mixer.plan().sources.len(), 2);
+
+        // The microphone and the game go, and the next start looks again.
+        mixer.listen(false);
+        assert_eq!(mixer.plan(), Plan::default());
+        mixer.listen(true);
+        assert!(mixer.look_due(secs(61)));
     }
 
     /// Each capture as "what → mixes", in plan order.
@@ -516,6 +560,7 @@ mod tests {
     #[test]
     fn an_app_is_matched_whatever_the_case_of_its_name() {
         let mut mixer = Mixer::new(&[]);
+        mixer.listen(true);
         mixer.set(SoundSettings::default(), Some("Deadlock.exe"));
         mixer.look(pc(&["DEADLOCK.EXE", "Discord.exe"]), secs(0));
 
@@ -631,6 +676,7 @@ mod tests {
         let mut settings = SoundSettings::default();
         settings.add_app(SPOTIFY);
         let mut mixer = Mixer::new(&[]);
+        mixer.listen(true);
         mixer.set(settings, Some(GAME));
         // Nothing plays yet. Chrome has a window too, and is nobody's row.
         mixer.look(
@@ -910,6 +956,7 @@ mod tests {
     #[test]
     fn the_pc_is_looked_at_every_two_seconds() {
         let mut mixer = Mixer::new(&[]);
+        mixer.listen(true);
         assert!(mixer.look_due(secs(0)), "never looked");
 
         mixer.look(pc(&[]), secs(10));
