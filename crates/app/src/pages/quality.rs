@@ -179,7 +179,10 @@ impl QualityPage {
         self.message = None;
         match saved {
             Ok(()) => {}
-            Err(SaveError::Refused(refusals)) => self.refusals = refusals,
+            Err(SaveError::Refused(refusals)) => {
+                self.refusals = refusals;
+                self.advanced_open = true;
+            }
             Err(SaveError::Failed(message)) => self.message = Some(message.into()),
         }
         cx.notify();
@@ -424,20 +427,22 @@ impl Render for QualityPage {
                     .control(self.frame_rates(screen, cx))
                     .under_all(too_fast),
             );
-        // Never closed over a number that keeps the page from saving.
-        let advanced_open = self.advanced_open || !self.refusals.is_empty();
         let advanced = v_flex()
             .gap_2()
             .items_start()
             .child(
-                ui::advanced(ADVANCED, advanced_open, cx).on_click(cx.listener(
+                ui::advanced(ADVANCED, self.advanced_open, cx).on_click(cx.listener(
                     |this, _, _, cx| {
-                        this.advanced_open = !this.advanced_open;
+                        // Never closed over a number that keeps the page
+                        // from saving.
+                        this.advanced_open = !this.advanced_open || !this.refusals.is_empty();
                         cx.notify();
                     },
                 )),
             )
-            .when(advanced_open, |part| part.child(self.advanced(screen, cx)));
+            .when(self.advanced_open, |part| {
+                part.child(self.advanced(screen, cx))
+            });
         let parts = failed.into_iter().chain([
             picture.into_any_element(),
             size.into_any_element(),

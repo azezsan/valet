@@ -219,7 +219,12 @@ impl SettingsPage {
     pub fn opened(&mut self, part: SettingsPart, cx: &mut Context<Self>) {
         self.part = part;
         self.refusals.clear();
-        let saved = self.store.read(cx).saved.stop_delay_seconds.to_string();
+        // A folder or a log that was refused is not shown as if it were in
+        // use, and keeps nothing else from being saved.
+        let saved = Draft::of(&self.store.read(cx).saved);
+        self.recordings_folder = saved.recordings_folder;
+        self.console_log = saved.console_log;
+        let saved = saved.stop_delay_seconds;
         if part == SettingsPart::General && self.stop_delay_seconds.read(cx).value() != saved {
             // Still not saved: this says why again.
             self.save(cx);
@@ -1278,6 +1283,30 @@ mod tests {
 
         assert_eq!(f.file().stop_delay_seconds, 600);
         assert_eq!(f.shown(STOP_DELAY_ERROR, cx), None);
+    }
+
+    #[gpui_kit::test]
+    fn a_refused_folder_does_not_look_saved_when_the_page_is_opened_again(cx: &mut TestAppContext) {
+        let f = Fixture::new(
+            Settings {
+                recordings_folder: Some("/videos".into()),
+                retention_rule: RetentionRule::FillDisk,
+                manual_reserve: true,
+                // More than half the fixture's disk of 1000 GB.
+                reserve_gb: 600.0,
+                ..Settings::default()
+            },
+            cx,
+        );
+        let elsewhere = f.folder("elsewhere");
+        f.choose(CHOOSE_FOLDER, &elsewhere, cx);
+        assert!(f.shown(RESERVE_ERROR, cx).is_some(), "refused, and why");
+
+        f.general(cx);
+        f.storage(cx);
+
+        assert_eq!(f.shown(FOLDER, cx).unwrap(), "/videos");
+        assert!(f.applied().is_empty());
     }
 
     #[gpui_kit::test]

@@ -442,7 +442,7 @@ pub fn rule_text(provider: Option<Provider>) -> Option<String> {
         }
         Some(provider) if provider.frees_space() => Some(format!(
             "The oldest are removed from this PC first, and stay in {}. What you keep with a \
-             star stays on this PC too.",
+             star is left out.",
             provider.name()
         )),
         Some(_) => None,
