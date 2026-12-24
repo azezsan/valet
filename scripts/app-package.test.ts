@@ -1,5 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -143,6 +150,7 @@ test("the packer is told the version, the staged files and the main exe", () => 
   assert.equal(value("--mainExe"), "valet.exe");
   assert.equal(value("--channel"), "win");
   assert.equal(value("--runtime"), "win-x64");
+  assert.ok(existsSync(value("--icon") ?? ""), "the icon is there");
 });
 
 test("a package updates copies of the release before it, even once it is released itself", () => {

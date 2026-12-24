@@ -147,6 +147,8 @@ export function vpkVersion(appCargoToml: string): string {
   return version;
 }
 
+const ICON = fileURLToPath(new URL("../crates/app/assets/valet.ico", import.meta.url));
+
 /** The arguments for `vpk`: pack the folder `files` as `version` into the folder `releases`. */
 export function vpkPackArgs(version: string, files: string, releases: string): string[] {
   return [
@@ -157,6 +159,8 @@ export function vpkPackArgs(version: string, files: string, releases: string): s
     ...["--mainExe", PACKAGE.mainExe],
     ...["--packTitle", PACKAGE.title],
     ...["--packAuthors", PACKAGE.authors],
+    // On the Setup and in Windows's list of apps.
+    ...["--icon", ICON],
     ...["--channel", PACKAGE.channel],
     // Without it the packer assumes a 32-bit app.
     ...["--runtime", "win-x64"],

@@ -8,9 +8,9 @@ use recorder_media::Codec;
 
 use super::*;
 use crate::editor::export_panel::{
-    CHOOSE_FOLDER, CLOSE, DONE, DONE_TEXT, ESTIMATE, FOLDER, LAST, NAME, NOTE, OPEN_FOLDER, PANEL,
-    PickedFolder, REPLACE, Revealed, SHARE, START, TestSizes, format_id, height_button_id,
-    height_id, rate_button_id, rate_id, size_button_id, size_id,
+    CHOOSE_FOLDER, CLOSE, DONE, DONE_TEXT, ESTIMATE, FOLDER, GIF, LAST, MORE, NAME, NOTE,
+    OPEN_FOLDER, PANEL, PickedFolder, REPLACE, Revealed, SHARE, START, TestSizes, format_id,
+    height_button_id, height_id, rate_button_id, rate_id, size_button_id, size_id,
 };
 
 /// Types `text` in place of what the field with the keyboard holds.
@@ -52,6 +52,9 @@ fn export_opens_a_panel_that_starts_as_the_reference_says(cx: &mut TestAppContex
         shown(FOLDER, cx),
         f.folder().join("Deadlock").to_string_lossy()
     );
+    // What most people never need is a click away.
+    assert!(!is_shown(height_id(None), cx));
+    click(MORE, cx);
     assert!(is_selected(format_id(Format::H264), cx));
     assert!(is_selected(height_id(None), cx));
     assert!(is_selected(rate_id(None), cx));
@@ -61,7 +64,7 @@ fn export_opens_a_panel_that_starts_as_the_reference_says(cx: &mut TestAppContex
     assert_eq!(
         shown(ESTIMATE, cx),
         format!(
-            "About {}, copied without re-encoding",
+            "About {}, no quality lost",
             recorder_core::edit::export_options::size_text(bytes)
         )
     );
@@ -109,6 +112,7 @@ fn a_format_a_height_and_a_frame_rate_under_the_source_s_can_be_chosen(cx: &mut 
     fs::copy(made.path(), &video).unwrap();
     f.edit(&video, cx);
     click(EXPORT, cx);
+    click(MORE, cx);
 
     // Only what is under the source's is offered.
     assert!(is_shown(height_id(Some(480)), cx));
@@ -142,7 +146,8 @@ fn a_gif_is_exported_as_one_and_has_no_size_or_picture_to_choose(cx: &mut TestAp
     f.edit(&video, cx);
     click(EXPORT, cx);
 
-    click(format_id(Format::Gif), cx);
+    click(GIF, cx);
+    click(MORE, cx);
 
     assert!(is_disabled_id(size_button_id(Some(0)), cx));
     assert!(is_disabled_id(height_button_id(None), cx));

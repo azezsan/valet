@@ -29,7 +29,7 @@
 //! are in `controller`, and [`run`] hears both.
 //!
 //! To add an action: add it to [`Action`], `Action::ALL`, `name`, `id` and
-//! `default_key`. It then has a row on the Hotkeys page and is heard; what
+//! `default_key`. It then has a row on the Shortcuts page and is heard; what
 //! it does is up to whoever receives it (`Engine::act`).
 
 use std::collections::BTreeMap;
@@ -66,7 +66,7 @@ pub enum Action {
 }
 
 impl Action {
-    /// Every action, in the order the Hotkeys page lists them.
+    /// Every action, in the order the Shortcuts page lists them.
     pub const ALL: [Action; 8] = [
         Action::SaveClip,
         Action::PauseInstantReplay,
@@ -79,7 +79,7 @@ impl Action {
         Action::LookBack,
     ];
 
-    /// The action in words, for the Hotkeys page, the tray and the activity.
+    /// The action in words, for the Shortcuts page, the tray and the activity.
     pub fn name(self) -> &'static str {
         match self {
             Action::SaveClip => "Save clip",
@@ -424,7 +424,7 @@ pub enum Refusal {
 }
 
 impl Refusal {
-    /// A sentence for the Hotkeys page.
+    /// A sentence for the Shortcuts page.
     pub fn message(&self) -> String {
         match self {
             Refusal::PlayedWith(key) => {

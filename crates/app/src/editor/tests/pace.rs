@@ -61,7 +61,7 @@ fn speed_opens_a_sheet_whose_buttons_change_the_whole_video(cx: &mut TestAppCont
     click(SPEED, cx);
 
     assert!(is_shown(SHEET, cx));
-    assert_eq!(shown(SHEET_FOR, cx), "The whole video");
+    assert_eq!(shown(SHEET_FOR, cx), "For the whole video");
     assert_eq!(shown(SPEED_VALUE, cx), "1×");
     let said: Vec<String> = (0..6).map(|place| label(preset_id(place), cx)).collect();
     assert_eq!(said, ["0.25×", "0.5×", "1×", "1.5×", "2×", "3×"]);
@@ -85,7 +85,7 @@ fn a_chosen_part_alone_changes_speed_and_stays_chosen(cx: &mut TestAppContext) {
     cut_in_two(&mut f, cx);
     click(part_id(1), cx);
     click(SPEED, cx);
-    assert_eq!(shown(SHEET_FOR, cx), "1 part");
+    assert_eq!(shown(SHEET_FOR, cx), "For the chosen part");
 
     click(preset_id(HALF), cx);
 
@@ -198,7 +198,7 @@ fn hold_adds_a_hold_at_the_playhead_whose_length_is_adjusted(cx: &mut TestAppCon
         parts(cx),
         [
             "Part 1 of 3, 0:02.0",
-            "Part 2 of 3, 0:02.0 · hold",
+            "Part 2 of 3, 0:02.0 · frozen",
             "Part 3 of 3, 0:02.0"
         ]
     );
@@ -206,7 +206,7 @@ fn hold_adds_a_hold_at_the_playhead_whose_length_is_adjusted(cx: &mut TestAppCon
     // sheet is open on how long it stays.
     assert_eq!(shown(TIME, cx), "0:02.0 / 0:06.0");
     assert!(is_chosen(1, cx));
-    assert_eq!(shown(SHEET_FOR, cx), "A hold");
+    assert_eq!(shown(SHEET_FOR, cx), "The frozen picture");
     assert_eq!(shown(HOLD_LENGTH, cx), "2.0 s");
 
     // From 0.2 to 10 seconds: half-way is 5.1, and the far end ten.

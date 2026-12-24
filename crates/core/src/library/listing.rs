@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
-use super::{Facts, Item, Kind, title};
+use super::{Facts, Item, title};
 
 /// The least width of a card and the space between two, in pixels.
 const CARD_WIDTH: f32 = 240.;
@@ -27,14 +27,17 @@ pub enum Show {
     All,
     Videos,
     Screenshots,
+    /// The kept items, whichever kind they are.
+    Kept,
 }
 
 impl Show {
-    fn takes(self, kind: Kind) -> bool {
+    fn takes(self, item: &Item) -> bool {
         match self {
             Self::All => true,
-            Self::Videos => kind.is_video(),
-            Self::Screenshots => !kind.is_video(),
+            Self::Videos => item.kind.is_video(),
+            Self::Screenshots => !item.kind.is_video(),
+            Self::Kept => item.kept,
         }
     }
 }
@@ -76,6 +79,7 @@ pub struct Counts {
     pub all: usize,
     pub videos: usize,
     pub screenshots: usize,
+    pub kept: usize,
 }
 
 /// The heading an item is listed under, by how long ago it was made.
@@ -241,8 +245,8 @@ impl Listing {
         }
     }
 
-    /// The counts beside All, Videos and Screenshots, in the folder shown
-    /// and of what the search finds.
+    /// The counts beside All, Videos, Screenshots and Kept, in the folder
+    /// shown and of what the search finds.
     pub fn counts(&self) -> Counts {
         let mut counts = Counts::default();
         for item in self.in_group() {
@@ -252,32 +256,24 @@ impl Listing {
             } else {
                 counts.screenshots += 1;
             }
+            counts.kept += usize::from(item.kept);
         }
         counts
     }
 
-    /// Each game's folder with how many of the kinds shown it holds, in
-    /// the order of the alphabet. A folder is listed even when the kinds
-    /// shown leave it empty, so the menu does not change under the pointer.
+    /// Each game's folder with how many items it holds, in the order of the
+    /// alphabet. The counts go by neither the kinds shown nor the search:
+    /// they stand in the sidebar, which stays as it is while the page
+    /// beside it is narrowed.
     pub fn groups(&self) -> Vec<(String, usize)> {
         let mut groups: BTreeMap<(String, &str), usize> = BTreeMap::new();
-        for item in &self.items {
-            if let Some(group) = &item.group {
-                let shown = self.filter.show.takes(item.kind) && self.filter.finds(item);
-                *groups.entry((group.to_lowercase(), group)).or_default() += usize::from(shown);
-            }
+        for group in self.items.iter().filter_map(|item| item.group.as_ref()) {
+            *groups.entry((group.to_lowercase(), group)).or_default() += 1;
         }
         groups
             .into_iter()
             .map(|((_, group), count)| (group.to_string(), count))
             .collect()
-    }
-
-    /// How many of the kinds shown there are in every folder together: the
-    /// count beside "All folders".
-    pub fn count_in_all_folders(&self) -> usize {
-        let shown = |item: &&Item| self.filter.show.takes(item.kind) && self.filter.finds(item);
-        self.items.iter().filter(shown).count()
     }
 
     fn in_group(&self) -> impl Iterator<Item = &Item> {
@@ -293,7 +289,7 @@ impl Listing {
     pub fn shown(&self) -> Vec<usize> {
         let filter = &self.filter;
         let takes = |item: &Item| {
-            filter.show.takes(item.kind)
+            filter.show.takes(item)
                 && (filter.group.is_none() || item.group == filter.group)
                 && filter.finds(item)
         };
@@ -337,6 +333,8 @@ impl Listing {
 #[cfg(test)]
 mod tests {
     use jiff::civil::DateTime;
+
+    use crate::library::Kind;
 
     use super::*;
 
@@ -517,6 +515,7 @@ mod tests {
             all: 5,
             videos: 3,
             screenshots: 2,
+            kept: 0,
         };
         assert_eq!(listing.counts(), all);
 
@@ -532,7 +531,19 @@ mod tests {
     }
 
     #[test]
-    fn the_menu_lists_each_game_with_its_count_in_alphabetical_order() {
+    fn kept_shows_what_is_kept_whichever_kind_it_is() {
+        let mut listing = mixed();
+        listing.set_kept(Path::new("Deadlock/b.png"), true);
+        listing.set_kept(Path::new("Hades II/d.mp4"), true);
+        assert_eq!(listing.counts().kept, 2);
+
+        listing.show(Show::Kept);
+
+        assert_eq!(page(&listing, 4), ["# Today", "b d"]);
+    }
+
+    #[test]
+    fn the_games_are_listed_with_their_counts_in_alphabetical_order() {
         let mut listing = mixed();
         let games = |listing: &Listing| {
             let pair = |(game, count): (String, usize)| format!("{game} {count}");
@@ -540,12 +551,12 @@ mod tests {
         };
 
         assert_eq!(games(&listing), ["Deadlock 2", "Hades II 2"]);
-        assert_eq!(listing.count_in_all_folders(), 5);
 
+        // The sidebar stays as it is while the page is narrowed.
         listing.show(Show::Screenshots);
+        listing.search("nothing is called this");
 
-        assert_eq!(games(&listing), ["Deadlock 1", "Hades II 0"]);
-        assert_eq!(listing.count_in_all_folders(), 2);
+        assert_eq!(games(&listing), ["Deadlock 2", "Hades II 2"]);
     }
 
     #[test]
@@ -560,7 +571,8 @@ mod tests {
             Counts {
                 all: 2,
                 videos: 1,
-                screenshots: 1
+                screenshots: 1,
+                kept: 0,
             }
         );
 
@@ -720,14 +732,9 @@ mod tests {
             Counts {
                 all: 2,
                 videos: 1,
-                screenshots: 1
+                screenshots: 1,
+                kept: 0,
             }
-        );
-        assert_eq!(listing.count_in_all_folders(), 2);
-        // Every game stays in the menu, with what the search finds in it.
-        assert_eq!(
-            listing.groups(),
-            [("Deadlock".to_string(), 0), ("Hades II".to_string(), 2)]
         );
 
         listing.show(Show::Videos);

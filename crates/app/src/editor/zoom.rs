@@ -14,7 +14,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{ActiveTheme, Disableable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Bounds, Context, ElementId, InteractiveElement, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -24,7 +24,7 @@ use recorder_core::edit::keys::Request;
 use recorder_core::edit::zoom::{TIMES, times_text};
 use recorder_core::edit::{Area, Edit, Part};
 
-use super::{EditorView, Open};
+use super::{EditorView, Open, look};
 
 /// The Zoom tile.
 pub const TILE: &str = "editor-zoom";
@@ -349,16 +349,9 @@ impl EditorView {
 
     /// The Zoom tile.
     pub(super) fn zoom_tile(&self, open: &Open, cx: &Context<Self>) -> Button {
-        let tile = Button::new(TILE)
-            .icon(IconName::Search)
-            .label("Zoom")
+        look::tile(TILE, IconName::ZoomIn, "Zoom", open.zoom.is_some())
             .disabled(open.error.is_some())
-            .on_click(cx.listener(|this, _, _, cx| this.ask(Request::ZoomSheet, cx)));
-        if open.zoom.is_some() {
-            tile.primary()
-        } else {
-            tile
-        }
+            .on_click(cx.listener(|this, _, _, cx| this.ask(Request::ZoomSheet, cx)))
     }
 
     /// The zoom sheet, when it is open.
@@ -395,18 +388,8 @@ impl EditorView {
             .on_click(ask(Request::DrawZoom));
         let draw = if sheet.drawing { draw.primary() } else { draw };
         Some(
-            v_flex()
-                .id(SHEET)
-                .test_support()
-                .w(px(220.))
-                .flex_shrink_0()
-                .gap_3()
-                .p_3()
-                .rounded_md()
-                .border_1()
-                .border_color(cx.theme().border)
-                .child(Label::new("Zoom"))
-                .child(Label::new(whose).id(WHOSE).text_sm().text_color(muted))
+            look::sheet(SHEET, "Zoom", Box::new(ask(Request::ZoomSheet)), cx)
+                .child(look::about(whose, cx).id(WHOSE))
                 .child(h_flex().gap_2().children(picks))
                 .child(draw)
                 .child(

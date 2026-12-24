@@ -1,5 +1,5 @@
-//! The player: one video over the whole window, with the controls and
-//! keys people know from YouTube.
+//! The player: one video over the whole window but its title bar, with the
+//! controls and keys people know from YouTube.
 //!
 //! The window holds one [`PlayerView`] and draws it above its pages. It
 //! shows nothing until a video is asked for with [`play`], from a card of
@@ -46,12 +46,12 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
-use gpui_kit::component::{ActiveTheme, Selectable, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, Bounds, ClickEvent, Context, ElementId, Entity, EventEmitter, FocusHandle, Global,
     KeyDownEvent, Keystroke, MouseMoveEvent, ObjectFit, Pixels, Point, ScrollDelta, ScrollEvent,
-    Subscription, Window, canvas, div, img, px, relative,
+    Subscription, Window, canvas, div, img, linear_color_stop, linear_gradient, px, relative,
 };
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -61,14 +61,13 @@ use recorder_core::seek_bar::{PREVIEW_WIDTH, mark_places, preview_step, time_at}
 use recorder_core::sound_choice::{SoundChoice, sound_menu};
 use recorder_media::{Direction, Facts};
 use seek_preview::SeekPreview;
+pub use seek_preview::SmallPictures;
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 
 pub use playback::Playback;
 
 /// Element ids of what the player shows.
 pub const PLAYER: &str = "player";
-/// The dimmed library around the player. A click on it closes the player.
-pub const AROUND: &str = "player-around";
 pub const BACK: &str = "player-back";
 pub const TITLE: &str = "player-title";
 /// When the video was made, its size, and its picture height and rate.
@@ -81,7 +80,7 @@ pub const SHOW_IN_FOLDER: &str = "player-show-in-folder";
 /// The area the picture is drawn in: a click plays or pauses.
 pub const SCREEN: &str = "player-screen";
 pub const PICTURE: &str = "player-picture";
-/// The bar of controls floating over the bottom of the picture.
+/// The controls over the bottom of the picture.
 pub const CONTROLS: &str = "player-controls";
 pub const PLAY: &str = "player-play";
 /// Where the video is and how long it is: `0:05 / 1:20`.
@@ -129,8 +128,6 @@ const SAID_FOR: Duration = Duration::from_secs(4);
 
 /// How often the readout measures processor and memory use.
 const USAGE_EVERY: Duration = Duration::from_secs(1);
-/// The dimmed edge of the window left around the player, in pixels.
-const EDGE: f32 = 28.;
 /// How far a touchpad must scroll for one step of the volume, in pixels.
 const WHEEL_STEP: f32 = 30.;
 
@@ -874,9 +871,12 @@ impl Render for PlayerView {
         };
 
         let top_bar = h_flex()
-            .gap_3()
-            .p_2()
+            .flex_shrink_0()
+            .gap_2()
+            .px_3()
+            .py_2()
             .items_center()
+            .bg(cx.theme().title_bar)
             .child(
                 Button::new(BACK)
                     .ghost()
@@ -888,11 +888,19 @@ impl Render for PlayerView {
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(Label::new(open.video.title.clone()).id(TITLE))
+                    .px_1()
+                    .child(
+                        Label::new(open.video.title.clone())
+                            .id(TITLE)
+                            .text_sm()
+                            .font_semibold()
+                            .truncate(),
+                    )
                     .child(
                         Label::new(open.details.clone())
                             .id(DETAILS)
-                            .text_sm()
+                            .text_xs()
+                            .truncate()
                             .text_color(muted),
                     ),
             )
@@ -900,35 +908,23 @@ impl Render for PlayerView {
             .children(open.video.match_id.as_deref().map(|id| {
                 Label::new(recorder_core::library::match_text(id))
                     .id(MATCH)
-                    .text_sm()
+                    .text_xs()
                     .text_color(muted)
+                    .px_2()
             }))
-            .child(
-                Button::new(SHARE)
-                    .ghost()
-                    .icon(IconName::Share2)
-                    .label("Share")
-                    .on_click(ask(Request::Share)),
-            )
-            // Opens the editor over the player (#61).
-            .child(
-                Button::new(EDIT)
-                    .ghost()
-                    .icon(IconName::Scissors)
-                    .label("Edit")
-                    .on_click(ask(Request::Edit)),
-            )
             // #41: the star that keeps the item.
             .child({
                 let (icon, name) = if open.video.kept {
-                    (IconName::StarOff, "Stop keeping")
+                    (
+                        Icon::new(IconName::Star).text_color(cx.theme().warning),
+                        "Stop keeping",
+                    )
                 } else {
-                    (IconName::Star, "Keep")
+                    (Icon::new(IconName::Star), "Keep")
                 };
                 Button::new(KEEP)
                     .ghost()
                     .icon(icon)
-                    .selected(open.video.kept)
                     .tooltip(name)
                     .accessibility_label(name)
                     .on_click(ask(Request::KeepOrNot))
@@ -937,7 +933,8 @@ impl Render for PlayerView {
                 Button::new(SHOW_IN_FOLDER)
                     .ghost()
                     .icon(IconName::FolderOpen)
-                    .label("Show in folder")
+                    .tooltip("Show in folder")
+                    .accessibility_label("Show in folder")
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(path) = this.playing() {
                             cx.reveal_path(path);
@@ -952,6 +949,20 @@ impl Render for PlayerView {
                     .tooltip("Move to Recycle Bin")
                     .accessibility_label("Move to Recycle Bin")
                     .on_click(ask(Request::Recycle)),
+            )
+            // Opens the editor over the player (#61).
+            .child(
+                Button::new(EDIT)
+                    .icon(IconName::Scissors)
+                    .label("Edit")
+                    .on_click(ask(Request::Edit)),
+            )
+            .child(
+                Button::new(SHARE)
+                    .primary()
+                    .icon(IconName::Share2)
+                    .label("Share")
+                    .on_click(ask(Request::Share)),
             );
 
         let controls = player.map(|player| {
@@ -1056,7 +1067,7 @@ impl Render for PlayerView {
                     .id(SEEK_PREVIEW)
                     .test_support()
                     .absolute()
-                    .bottom(px(30.))
+                    .bottom(px(26.))
                     .left(px(left))
                     .w(px(width))
                     .p_1()
@@ -1098,110 +1109,104 @@ impl Render for PlayerView {
                 (IconName::Maximize, "Full screen")
             };
             let heard = if loudness.muted { 0. } else { loudness.volume };
-            h_flex()
-                .id(CONTROLS)
+            // On the picture, so white whatever the theme says.
+            let button = |id: &'static str, icon: IconName, name: &'static str| {
+                Button::new(id)
+                    .ghost()
+                    .icon(Icon::new(icon).text_color(gpui_kit::white()))
+                    .tooltip(name)
+                    .accessibility_label(name)
+            };
+            let seek_bar = div()
+                .id(SEEK)
                 .test_support()
-                .absolute()
-                .left_3()
-                .right_3()
-                .bottom_3()
-                .gap_2()
-                .px_3()
-                .py_2()
-                .items_center()
-                .rounded_lg()
-                .bg(gpui_kit::black().opacity(0.7))
-                // A click on the bar is not a click on the picture.
-                .occlude()
-                .on_mouse_move(moved())
-                .on_scroll(cx.listener(Self::wheel_turned))
+                .relative()
+                .w_full()
+                .child(Slider::new(&self.seek).accessibility_label("Seek"))
+                // #41: notes where the bar is, for the pointer's place on
+                // it.
+                .child(
+                    canvas(move |bounds, _, _| seek_bounds.set(bounds), |_, _, _, _| {})
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full(),
+                )
+                .children(ticks)
+                .children(preview);
+            let left = h_flex()
+                .gap_1()
+                .child(button(PLAY, play_icon, play_name).on_click(ask(Request::PlayOrPause)))
                 // #41.
                 .child(
-                    Button::new(PREVIOUS)
-                        .ghost()
-                        .small()
-                        .icon(IconName::SkipBack)
-                        .tooltip("Previous")
-                        .accessibility_label("Previous")
+                    button(PREVIOUS, IconName::SkipBack, "Previous")
                         .on_click(ask(Request::Previous)),
                 )
-                .child(
-                    Button::new(PLAY)
-                        .ghost()
-                        .small()
-                        .icon(play_icon)
-                        .accessibility_label(play_name)
-                        .on_click(ask(Request::PlayOrPause)),
-                )
-                // #41.
-                .child(
-                    Button::new(NEXT)
-                        .ghost()
-                        .small()
-                        .icon(IconName::SkipForward)
-                        .tooltip("Next")
-                        .accessibility_label("Next")
-                        .on_click(ask(Request::Next)),
-                )
-                .child(Label::new(time).id(TIME).text_sm())
+                .child(button(NEXT, IconName::SkipForward, "Next").on_click(ask(Request::Next)))
+                .child(button(MUTE, mute_icon, mute_name).on_click(ask(Request::MuteOrUnmute)))
                 .child(
                     div()
-                        .id(SEEK)
-                        .test_support()
-                        .relative()
-                        .flex_1()
-                        .min_w_0()
-                        .child(Slider::new(&self.seek).accessibility_label("Seek"))
-                        // #41: notes where the bar is, for the pointer's
-                        // place on it.
-                        .child(
-                            canvas(move |bounds, _, _| seek_bounds.set(bounds), |_, _, _, _| {})
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .size_full(),
-                        )
-                        .children(ticks)
-                        .children(preview),
-                )
-                .child(
-                    Button::new(MUTE)
-                        .ghost()
-                        .small()
-                        .icon(mute_icon)
-                        .accessibility_label(mute_name)
-                        .on_click(ask(Request::MuteOrUnmute)),
-                )
-                .child(
-                    div()
-                        .w(px(90.))
+                        .w(px(84.))
                         .child(Slider::new(&self.volume).accessibility_label("Volume")),
                 )
                 .child(
                     Label::new(format!("{:.0}%", heard * 100.))
                         .id(VOLUME)
+                        .w(px(44.))
+                        .pl_2()
                         .text_xs()
-                        .text_color(muted),
+                        .text_color(gpui_kit::white().opacity(0.7)),
                 )
+                .child(
+                    Label::new(time)
+                        .id(TIME)
+                        .text_sm()
+                        .text_color(gpui_kit::white()),
+                );
+            let right = h_flex()
+                .gap_1()
                 .child(speeds)
                 // #41.
                 .children(sound)
                 .child(
-                    Button::new(SAVE_PICTURE)
-                        .ghost()
-                        .small()
-                        .icon(IconName::ImageDown)
-                        .tooltip("Save this picture")
-                        .accessibility_label("Save this picture")
+                    button(SAVE_PICTURE, IconName::ImageDown, "Save this picture")
                         .on_click(cx.listener(|this, _, _, cx| this.save_picture(cx))),
                 )
                 .child(
-                    Button::new(FULL_SCREEN)
-                        .ghost()
-                        .small()
-                        .icon(screen_icon)
-                        .accessibility_label(screen_name)
+                    button(FULL_SCREEN, screen_icon, screen_name)
                         .on_click(ask(Request::FullScreenOrWindow)),
+                );
+            v_flex()
+                .id(CONTROLS)
+                .test_support()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .gap_1()
+                .px_4()
+                .pt_10()
+                .pb_2()
+                // Dark enough under the controls to read them on a bright
+                // picture, and gone where they end.
+                .bg(linear_gradient(
+                    0.,
+                    linear_color_stop(gpui_kit::black().opacity(0.8), 0.),
+                    linear_color_stop(gpui_kit::black().opacity(0.), 1.),
+                ))
+                // A click on the bar is not a click on the picture.
+                .occlude()
+                .on_mouse_move(moved())
+                .on_scroll(cx.listener(Self::wheel_turned))
+                .child(seek_bar)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .flex_wrap()
+                        .justify_between()
+                        .gap_1()
+                        .child(left)
+                        .child(right),
                 )
         });
 
@@ -1295,44 +1300,20 @@ impl Render for PlayerView {
 
         // In full screen the top bar comes and goes with the controls.
         let top_bar_shown = !full_screen || controls_shown;
-        let edge = if full_screen { px(0.) } else { px(EDGE) };
-        div()
+        v_flex()
             .id(PLAYER)
             .test_support()
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::key_pressed))
             .absolute()
             .inset_0()
-            .child(
-                div()
-                    .id(AROUND)
-                    .test_support()
-                    .absolute()
-                    .inset_0()
-                    .bg(gpui_kit::black().opacity(0.8))
-                    // Nothing under the player is hovered, clicked or
-                    // scrolled.
-                    .occlude()
-                    .on_mouse_move(moved())
-                    .on_scroll(cx.listener(Self::wheel_turned))
-                    .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
-            )
-            .child(
-                v_flex()
-                    .absolute()
-                    .top(edge)
-                    .bottom(edge)
-                    .left(edge)
-                    .right(edge)
-                    .overflow_hidden()
-                    .when(!full_screen, |panel| panel.rounded_lg())
-                    .bg(cx.theme().background)
-                    .occlude()
-                    .on_mouse_move(moved())
-                    .on_scroll(cx.listener(Self::wheel_turned))
-                    .children(top_bar_shown.then_some(top_bar))
-                    .child(screen),
-            )
+            .bg(gpui_kit::black())
+            // Nothing under the player is hovered, clicked or scrolled.
+            .occlude()
+            .on_mouse_move(moved())
+            .on_scroll(cx.listener(Self::wheel_turned))
+            .children(top_bar_shown.then_some(top_bar))
+            .child(screen)
             .into_any_element()
     }
 }

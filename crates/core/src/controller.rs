@@ -11,7 +11,7 @@
 //! - A combination held down counts once, however long it is held.
 //! - A single button by itself is taken and warned against: a game uses it.
 //! - A combination another action has is refused, naming that action.
-//! - While listening is suspended (a box on the Hotkeys page has focus) no
+//! - While listening is suspended (a box on the Shortcuts page has focus) no
 //!   action is heard. What is pressed then is taken down for the page: every
 //!   button that was down on one controller, from the first one pressed to
 //!   the last one let go, is one combination.
@@ -207,7 +207,7 @@ impl Combination {
         self.0.len() == 1
     }
 
-    /// What the Hotkeys page says against the combination, if anything. It
+    /// What the Shortcuts page says against the combination, if anything. It
     /// is still taken.
     pub fn warning(&self) -> Option<String> {
         self.is_lone()
@@ -341,7 +341,7 @@ pub struct Heard {
     /// The actions whose combination went down.
     pub actions: Vec<Action>,
     /// The combination pressed and let go while listening was suspended,
-    /// for the box on the Hotkeys page that waits for one.
+    /// for the box on the Shortcuts page that waits for one.
     pub pressed: Option<Combination>,
 }
 

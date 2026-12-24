@@ -1,11 +1,15 @@
-//! The settings page: every setting, edited as a draft and saved with one
-//! button. A saved change reaches the running engine at once.
+//! The settings that are not of one feature: the General page, and the
+//! Storage page with the recordings folder and what happens to old
+//! recordings. Both are parts of one view, because the core checks and
+//! saves them as one draft.
 //!
-//! The page holds what its controls show. Saving hands that to the
-//! [`SettingsStore`] as a core `Draft`; the core's refusals come back with
-//! the field each concerns and are shown under that field. "Start with
-//! Windows" is not part of the draft: Windows holds it, and it applies the
-//! moment it is flipped.
+//! The page holds what its controls show. A change is saved the moment it
+//! is made: the draft goes to the [`SettingsStore`], which hands it to the
+//! running engine, and the core's refusals come back with the field each
+//! concerns and are shown under that field. Only the limits on old
+//! recordings wait for a click on Apply, because a lower one deletes
+//! recordings. "Start with Windows" is not part of the draft: Windows holds
+//! it.
 //!
 //! The page asks the PC which cloud providers have a folder on it, each
 //! time it is brought forward, and offers each as the recordings folder
@@ -20,21 +24,43 @@
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::progress::Progress;
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme, Disableable, Sizable, StyledExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, Entity, PathPromptOptions, SharedString, Subscription, Window, div, px};
+use gpui_kit::{
+    AnyElement, Context, Entity, PathPromptOptions, SharedString, Subscription, Window, div, px,
+};
 use recorder_core::cloud::{self, Found, Provider};
 use recorder_core::engine::Status;
 use recorder_core::retention::{self, Limit, Usage};
-use recorder_core::settings::{Draft, Field, QualityDraft, Refusal, RetentionRule, Settings};
+use recorder_core::settings::{Draft, Field, QualityDraft, Refusal, RetentionRule};
 
 use crate::library::LibraryFiles;
+use crate::pages::update::UpdateControls;
 use crate::settings::{SaveError, SettingsStore};
+use crate::ui::{self, Banner, Section, Setting, Tone};
 
-/// Shown on the page's tab.
-pub const PAGE: &str = "Settings";
+/// The names of the two pages in the sidebar.
+pub const GENERAL: &str = "General";
+pub const STORAGE_PAGE: &str = "Storage";
+
+/// Which of its two pages the view shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsPart {
+    General,
+    Storage,
+}
+
+impl SettingsPart {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::General => GENERAL,
+            Self::Storage => STORAGE_PAGE,
+        }
+    }
+}
 
 // Element ids. A field's refusal is shown in the element `<field>-error`.
 pub const FOLDER: &str = "recordings-folder";
@@ -56,8 +82,15 @@ pub const STOP_DELAY_ERROR: &str = "stop-delay-error";
 pub const FOCUS_ON_MATCH_START: &str = "focus-on-match-start";
 pub const START_WITH_WINDOWS: &str = "start-with-windows";
 pub const START_WITH_WINDOWS_ERROR: &str = "start-with-windows-error";
+/// Puts changed limits on old recordings into use, and takes them back.
+/// Both are there only while the limits are changed.
 pub const SAVE: &str = "save-settings";
-/// What the last save came to, beside the save button.
+/// The element ids of what the rule for old recordings does, and of what
+/// Apply would do now.
+pub const RULE: &str = "retention-rule-effect";
+pub const APPLY_EFFECT: &str = "apply-effect";
+pub const CANCEL: &str = "cancel-settings";
+/// Why the last change could not be stored.
 pub const SAVE_MESSAGE: &str = "save-message";
 
 /// The library's size and how much of it is kept.
@@ -82,13 +115,14 @@ pub const CLOUD_NOTE: &str = "cloud-note";
 /// Says that the saved folder's provider is not running.
 pub const CLOUD_WARNING: &str = "cloud-warning";
 
-pub const NO_FOLDER: &str = "Not set. Nothing is recorded until one is chosen.";
-pub const NO_CONSOLE_LOG: &str = "Found through Steam.";
-pub const SAVED: &str = "Saved.";
+pub const NO_FOLDER: &str = "Not chosen yet. Nothing is recorded until you choose one.";
+pub const NO_CONSOLE_LOG: &str = "Found through Steam";
 
 pub struct SettingsPage {
+    part: SettingsPart,
     store: Entity<SettingsStore>,
     status: Entity<Status>,
+    update: Entity<UpdateControls>,
     // What the controls show. Together they are the draft.
     recordings_folder: Option<String>,
     console_log: Option<String>,
@@ -100,8 +134,8 @@ pub struct SettingsPage {
     stop_delay_seconds: Entity<InputState>,
     /// The core's refusals from the last save.
     refusals: Vec<Refusal>,
-    /// What the last save came to, and whether that is an error.
-    message: Option<(SharedString, bool)>,
+    /// Why the last change could not be stored.
+    message: Option<SharedString>,
     /// What Windows says, or why it could not be asked.
     start_with_windows: Result<bool, String>,
     /// Why the last flip of "Start with Windows" did not happen.
@@ -146,17 +180,19 @@ impl SettingsPage {
                 cx.notify();
             }),
             cx.observe(&status, |_, _, cx| cx.notify()),
-            cx.subscribe(&max_size_gb, Self::on_typed),
-            cx.subscribe(&reserve_gb, Self::on_typed),
-            cx.subscribe(&stop_delay_seconds, Self::on_typed),
+            cx.subscribe(&max_size_gb, Self::limit_typed),
+            cx.subscribe(&reserve_gb, Self::limit_typed),
+            cx.subscribe(&stop_delay_seconds, Self::typed),
         ];
         let mut page = Self {
             library,
             usage: None,
             measured_folder: None,
             measurings: 0,
+            part: SettingsPart::General,
             store,
             status,
+            update: cx.new(UpdateControls::new),
             recordings_folder: draft.recordings_folder,
             console_log: draft.console_log,
             retention_rule: draft.retention_rule,
@@ -178,10 +214,23 @@ impl SettingsPage {
         page
     }
 
-    /// The page was brought forward: what it says of the library is
-    /// measured again.
-    pub fn opened(&mut self, cx: &mut Context<Self>) {
+    /// The page was brought forward, showing `part`: what it says of the
+    /// library is measured again.
+    pub fn opened(&mut self, part: SettingsPart, cx: &mut Context<Self>) {
+        self.part = part;
+        self.refusals.clear();
+        // A folder or a log that was refused is not shown as if it were in
+        // use, and keeps nothing else from being saved.
+        let saved = Draft::of(&self.store.read(cx).saved);
+        self.recordings_folder = saved.recordings_folder;
+        self.console_log = saved.console_log;
+        let saved = saved.stop_delay_seconds;
+        if part == SettingsPart::General && self.stop_delay_seconds.read(cx).value() != saved {
+            // Still not saved: this says why again.
+            self.save(cx);
+        }
         self.measure(cx);
+        cx.notify();
     }
 
     /// Measures the library under the saved recordings folder, off the
@@ -254,71 +303,107 @@ impl SettingsPage {
             max_size_gb: typed(&self.max_size_gb),
             manual_reserve: self.manual_reserve,
             reserve_gb: typed(&self.reserve_gb),
-            stop_delay_seconds: typed(&self.stop_delay_seconds),
+            // A number that cannot be saved is refused beside its field, so
+            // it must not keep the other part of the settings from saving.
+            stop_delay_seconds: match self.part {
+                SettingsPart::General => typed(&self.stop_delay_seconds),
+                SettingsPart::Storage => self.store.read(cx).saved.stop_delay_seconds.to_string(),
+            },
             focus_on_match_start: self.focus_on_match_start,
             console_log: self.console_log.clone(),
 
-            // The Audio page saves its own changes at once.
+            // The Sound page saves its own changes at once.
             sound: self.store.read(cx).saved.sound.clone(),
 
-            // The Quality page's to change; this page saves it as it is.
+            // The Recording page's to change; this page saves it as it is.
             quality: QualityDraft::of(&self.store.read(cx).saved.quality),
 
             free_up_space: self.free_up_space,
         }
     }
 
-    /// Puts settings into the controls.
-    fn show(&mut self, settings: &Settings, window: &mut Window, cx: &mut Context<Self>) {
-        let draft = Draft::of(settings);
-        self.recordings_folder = draft.recordings_folder;
-        self.console_log = draft.console_log;
+    /// Whether the limits on old recordings differ from the saved ones.
+    fn limits_changed(&self, cx: &Context<Self>) -> bool {
+        self.draft(cx) != self.draft_with_saved_limits(cx)
+    }
+
+    /// What the controls hold, with the limits as they are saved.
+    fn draft_with_saved_limits(&self, cx: &Context<Self>) -> Draft {
+        let saved = Draft::of(&self.store.read(cx).saved);
+        Draft {
+            retention_rule: saved.retention_rule,
+            max_size_gb: saved.max_size_gb,
+            manual_reserve: saved.manual_reserve,
+            reserve_gb: saved.reserve_gb,
+            ..self.draft(cx)
+        }
+    }
+
+    /// Puts the saved limits back into their controls.
+    fn show_limits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let draft = Draft::of(&self.store.read(cx).saved);
         self.retention_rule = draft.retention_rule;
         self.manual_reserve = draft.manual_reserve;
-        self.focus_on_match_start = draft.focus_on_match_start;
-        self.free_up_space = draft.free_up_space;
         for (input, text) in [
             (&self.max_size_gb, draft.max_size_gb),
             (&self.reserve_gb, draft.reserve_gb),
-            (&self.stop_delay_seconds, draft.stop_delay_seconds),
         ] {
             input.update(cx, |input, cx| input.set_value(text, window, cx));
         }
+        self.refusals.clear();
+        cx.notify();
     }
 
-    /// An edit makes what the last save said out of date.
-    fn edited(&mut self, cx: &mut Context<Self>) {
+    /// A key was typed in the field of the stop delay.
+    fn typed(&mut self, _: Entity<InputState>, event: &InputEvent, cx: &mut Context<Self>) {
+        if matches!(event, InputEvent::Change) {
+            self.save(cx);
+        }
+    }
+
+    /// A limit was typed: it waits for Apply, and what was said about the
+    /// one before is out of date.
+    fn limit_typed(&mut self, _: Entity<InputState>, event: &InputEvent, cx: &mut Context<Self>) {
+        if matches!(event, InputEvent::Change) {
+            self.refusals.clear();
+            cx.notify();
+        }
+    }
+
+    /// Saves what the controls hold, but for changed limits.
+    fn save(&mut self, cx: &mut Context<Self>) {
+        let draft = self.draft_with_saved_limits(cx);
+        self.store(&draft, cx);
+    }
+
+    /// Saves the limits on old recordings too.
+    fn apply_limits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let draft = self.draft(cx);
+        if self.store(&draft, cx) {
+            self.show_limits(window, cx);
+        }
+    }
+
+    /// True when `draft` was saved.
+    fn store(&mut self, draft: &Draft, cx: &mut Context<Self>) -> bool {
+        let saved = self.store.update(cx, |store, cx| store.save(draft, cx));
         self.refusals.clear();
         self.message = None;
         cx.notify();
-    }
-
-    fn on_typed(&mut self, _: Entity<InputState>, event: &InputEvent, cx: &mut Context<Self>) {
-        if matches!(event, InputEvent::Change) {
-            self.edited(cx);
-        }
-    }
-
-    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let draft = self.draft(cx);
-        let saved = self.store.update(cx, |store, cx| store.save(&draft, cx));
-        self.refusals.clear();
         match saved {
             Ok(()) => {
                 self.make_cloud_folder(cx);
-                // What was saved can differ from what was typed, such as a
-                // folder moved down into the game's own.
-                let settings = self.store.read(cx).saved.clone();
-                self.show(&settings, window, cx);
-                self.message = Some((SAVED.into(), false));
+                // What was saved can differ from what was chosen, such as
+                // a folder moved down into the game's own.
+                let saved = Draft::of(&self.store.read(cx).saved);
+                self.recordings_folder = saved.recordings_folder;
+                self.console_log = saved.console_log;
+                return true;
             }
-            Err(SaveError::Refused(refusals)) => {
-                self.refusals = refusals;
-                self.message = None;
-            }
-            Err(SaveError::Failed(message)) => self.message = Some((message.into(), true)),
+            Err(SaveError::Refused(refusals)) => self.refusals = refusals,
+            Err(SaveError::Failed(message)) => self.message = Some(message.into()),
         }
-        cx.notify();
+        false
     }
 
     /// Makes the saved recordings folder when it is inside a cloud
@@ -358,7 +443,7 @@ impl SettingsPage {
             };
             let _ = this.update(cx, |this, cx| {
                 chosen(this, path.to_string_lossy().into_owned());
-                this.edited(cx);
+                this.save(cx);
             });
         })
         .detach();
@@ -412,19 +497,6 @@ impl SettingsPage {
     }
 }
 
-/// A title above a group of controls.
-fn title(text: &'static str) -> impl IntoElement {
-    div().text_sm().font_medium().child(text)
-}
-
-/// A line of explanation under a control.
-fn hint(text: &'static str, cx: &Context<SettingsPage>) -> impl IntoElement {
-    div()
-        .text_sm()
-        .text_color(cx.theme().muted_foreground)
-        .child(text)
-}
-
 /// A message under the field it concerns.
 fn error(
     id: &'static str,
@@ -439,324 +511,345 @@ fn error(
     })
 }
 
-/// A chosen path, or what its absence means, beside its buttons.
+/// A chosen path, or what its absence means.
 fn path(
     id: &'static str,
     path: Option<&String>,
     unset: &'static str,
     cx: &Context<SettingsPage>,
 ) -> impl IntoElement + use<> {
-    let color = match path {
-        Some(_) => cx.theme().foreground,
-        None => cx.theme().muted_foreground,
-    };
-    div().flex_1().min_w_0().overflow_hidden().child(
-        Label::new(path.cloned().unwrap_or_else(|| unset.into()))
-            .id(id)
+    Label::new(path.cloned().unwrap_or_else(|| unset.into()))
+        .id(id)
+        .text_sm()
+        .text_color(cx.theme().muted_foreground)
+}
+
+/// A field for a number, with the unit it is in after it.
+fn number(input: Input, unit: &'static str, cx: &Context<SettingsPage>) -> impl IntoElement {
+    h_flex().gap_2().child(div().w(px(88.)).child(input)).child(
+        div()
             .text_sm()
-            .text_color(color),
+            .text_color(cx.theme().muted_foreground)
+            .child(unit),
     )
 }
 
-impl Render for SettingsPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let dirty = self.draft(cx) != Draft::of(&self.store.read(cx).saved);
-        let fill_disk = self.retention_rule == RetentionRule::FillDisk;
-
-        let folder = v_flex().gap_2().child(title("Recordings folder")).child(
-            h_flex()
-                .gap_2()
-                .child(path(FOLDER, self.recordings_folder.as_ref(), NO_FOLDER, cx))
-                .child(
-                    Button::new(CHOOSE_FOLDER)
-                        .outline()
-                        .label("Choose…")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.pick(
-                                true,
-                                "Choose the recordings folder",
-                                |this, folder| this.recordings_folder = Some(folder),
-                                cx,
-                            );
-                        })),
-                ),
-        );
-        // Cloud folders (#47): a button for each provider found, and what
-        // holds for a folder inside one.
-        let in_provider = self.provider_of(self.recordings_folder.as_ref());
-        let folder = folder
-            .when(!self.found.is_empty(), |section| {
-                section.child(h_flex().gap_2().children(self.found.iter().map(|found| {
-                    let suggestion = found.suggestion().to_string_lossy().into_owned();
-                    Button::new(use_provider(found.provider))
-                        .outline()
-                        .small()
-                        .label(format!("Use {}", found.provider.name()))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.recordings_folder = Some(suggestion.clone());
-                            this.edited(cx);
-                        }))
-                })))
-            })
-            .when(
-                in_provider.is_some_and(|provider| provider.frees_space()),
-                |section| {
-                    section
-                        .child(
-                            Switch::new(FREE_UP_SPACE)
-                                .label("Free up space")
-                                .checked(self.free_up_space)
-                                .on_change(cx.listener(|this, checked: &bool, _, cx| {
-                                    this.free_up_space = *checked;
-                                    this.edited(cx);
-                                })),
-                        )
-                        .child(hint(
-                            "Once a recording is uploaded its local copy is freed. The library \
-                             still shows it, and it is downloaded when you play it.",
-                            cx,
-                        ))
-                },
-            )
-            .children(
-                in_provider
-                    .and_then(retention::does_nothing_text)
-                    .map(|why| {
-                        Label::new(why)
-                            .id(CLOUD_NOTE)
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                    }),
-            )
-            .children(self.cloud_warning.clone().map(|warning| {
-                Label::new(warning)
-                    .id(CLOUD_WARNING)
-                    .text_sm()
-                    .text_color(cx.theme().warning)
-            }));
-
-        let console_log = v_flex()
-            .gap_2()
-            .child(title("Console log"))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(path(
-                        CONSOLE_LOG,
-                        self.console_log.as_ref(),
-                        NO_CONSOLE_LOG,
-                        cx,
-                    ))
-                    .when(self.console_log.is_some(), |row| {
-                        row.child(
-                            Button::new(CLEAR_CONSOLE_LOG)
-                                .ghost()
-                                .label("Clear")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.console_log = None;
-                                    this.edited(cx);
-                                })),
-                        )
-                    })
-                    .child(
-                        Button::new(CHOOSE_CONSOLE_LOG)
-                            .outline()
-                            .label("Choose…")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.pick(
-                                    false,
-                                    "Choose Deadlock's console log",
-                                    |this, file| this.console_log = Some(file),
-                                    cx,
-                                );
-                            })),
-                    ),
-            )
-            .child(hint(
-                "Only needed when Deadlock is not found through Steam.",
-                cx,
-            ));
-
-        let retention = v_flex()
-            .gap_3()
-            .child(title("Old recordings"))
-            .child(
-                RadioGroup::vertical("retention-rule")
-                    .selected_index(Some(usize::from(fill_disk)))
-                    .child(Radio::new(RULE_SIZE_CAP).label("Delete the oldest past a size cap"))
-                    .child(Radio::new(RULE_FILL_DISK).label("Fill the disk"))
-                    .on_change(cx.listener(|this, rule: &usize, _, cx| {
-                        this.retention_rule = match rule {
-                            0 => RetentionRule::SizeCap,
-                            _ => RetentionRule::FillDisk,
-                        };
-                        this.edited(cx);
-                    })),
-            )
-            .when(!fill_disk, |section| {
-                section.child(
-                    v_flex()
-                        .gap_2()
-                        .child(title("Size cap (GB)"))
-                        .child(
-                            div()
-                                .w(px(160.))
-                                .child(Input::new(&self.max_size_gb).id(SIZE_CAP)),
-                        )
-                        .children(error(SIZE_CAP_ERROR, self.refusal(Field::MaxSizeGb), cx)),
-                )
-            })
-            .when(fill_disk, |section| {
-                section
-                    .child(hint(
-                        "Recordings use the whole disk. The oldest are deleted to keep enough \
-                         free space for the next one.",
-                        cx,
-                    ))
-                    .children(
-                        self.storage(cx)
-                            .map(|storage| Label::new(storage).id(STORAGE).text_sm()),
-                    )
-                    .child(
-                        RadioGroup::vertical("free-space-reserve")
-                            .selected_index(Some(usize::from(self.manual_reserve)))
-                            .child(
-                                Radio::new(RESERVE_AUTOMATIC)
-                                    .label("Automatic reserve: 1.5 × the largest recording"),
-                            )
-                            .child(Radio::new(RESERVE_MANUAL).label("Manual reserve (GB)"))
-                            .on_change(cx.listener(|this, reserve: &usize, _, cx| {
-                                this.manual_reserve = *reserve == 1;
-                                this.edited(cx);
-                            })),
-                    )
-                    .child(
-                        div().w(px(160.)).child(
-                            Input::new(&self.reserve_gb)
-                                .id(RESERVE)
-                                .disabled(!self.manual_reserve),
-                        ),
-                    )
-                    .children(error(RESERVE_ERROR, self.refusal(Field::ReserveGb), cx))
-            })
-            // How much the library holds and where the saved rule's limit
-            // is (#46).
-            .children(self.usage.map(|usage| {
-                v_flex()
-                    .gap_1()
-                    .child(
-                        Label::new(retention::usage_text(&usage))
-                            .id(USAGE)
-                            .text_sm(),
-                    )
-                    .child(
-                        Label::new(self.limit(&usage, cx))
-                            .id(LIMIT)
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground),
-                    )
-            }));
-
-        let stop_delay = v_flex()
-            .gap_2()
-            .child(title("Stop delay (seconds)"))
-            .child(
-                div()
-                    .w(px(160.))
-                    .child(Input::new(&self.stop_delay_seconds).id(STOP_DELAY)),
-            )
-            .children(error(
-                STOP_DELAY_ERROR,
-                self.refusal(Field::StopDelaySeconds),
-                cx,
-            ));
-
-        let focus = Switch::new(FOCUS_ON_MATCH_START)
-            .label("Bring the game to the front when a match is found")
-            .checked(self.focus_on_match_start)
-            .on_change(cx.listener(|this, checked: &bool, _, cx| {
-                this.focus_on_match_start = *checked;
-                this.edited(cx);
-            }));
-
+impl SettingsPage {
+    fn general(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         let start_with_windows_error = self
             .start_with_windows_error
             .clone()
             .or_else(|| self.start_with_windows.clone().err())
             .map(SharedString::from);
-        let start_with_windows = v_flex()
-            .gap_1()
-            .child(
-                Switch::new(START_WITH_WINDOWS)
-                    .label("Start with Windows")
-                    .checked(self.start_with_windows.clone().unwrap_or(false))
-                    .disabled(self.start_with_windows.is_err())
-                    .on_change(cx.listener(|this, checked: &bool, _, cx| {
-                        this.set_start_with_windows(*checked, cx);
-                    })),
-            )
-            .child(hint(
-                "Opens in the tray at login, with no window. Applies right away.",
-                cx,
-            ))
-            .children(error(
-                START_WITH_WINDOWS_ERROR,
-                start_with_windows_error,
-                cx,
-            ));
-
-        let save = h_flex()
-            .gap_3()
-            .justify_end()
-            .items_center()
-            .children(self.message.clone().map(|(message, is_error)| {
-                let color = if is_error {
-                    cx.theme().danger
-                } else {
-                    cx.theme().muted_foreground
-                };
-                Label::new(message)
-                    .id(SAVE_MESSAGE)
-                    .text_sm()
-                    .text_color(color)
-            }))
-            .child(
-                Button::new(SAVE)
-                    .primary()
-                    .label("Save")
-                    .disabled(!dirty)
-                    .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
-            );
-
-        // The fields scroll; the save button stays in reach below them.
-        v_flex()
-            .size_full()
-            .child(
-                div()
-                    .id("settings-fields")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(
-                        v_flex()
-                            .gap_5()
-                            .p_6()
-                            .child(folder)
-                            .child(console_log)
-                            .child(retention)
-                            .child(stop_delay)
-                            .child(focus)
-                            .child(start_with_windows),
+        let startup = Section::untitled().row(
+            Setting::new("Start with Windows")
+                .help("Valet waits in the tray, ready for your next game.")
+                .control(
+                    Switch::new(START_WITH_WINDOWS)
+                        .accessibility_label("Start with Windows")
+                        .checked(self.start_with_windows.clone().unwrap_or(false))
+                        .disabled(self.start_with_windows.is_err())
+                        .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                            this.set_start_with_windows(*checked, cx);
+                        })),
+                )
+                .under_all(error(
+                    START_WITH_WINDOWS_ERROR,
+                    start_with_windows_error,
+                    cx,
+                )),
+        );
+        let deadlock = Section::new("Deadlock")
+            .about("Each match gets a recording of its own.")
+            .row(
+                Setting::new("Bring the game to the front when a match is found")
+                    .help("So you never miss a match while you wait in another window.")
+                    .control(
+                        Switch::new(FOCUS_ON_MATCH_START)
+                            .accessibility_label("Bring the game to the front")
+                            .checked(self.focus_on_match_start)
+                            .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                this.focus_on_match_start = *checked;
+                                this.save(cx);
+                            })),
                     ),
             )
-            .child(
-                div()
-                    .px_6()
-                    .py_3()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .child(save),
+            .row(
+                Setting::new("Keep recording after a match")
+                    .help("Long enough to catch the end screen.")
+                    .control(number(
+                        Input::new(&self.stop_delay_seconds).id(STOP_DELAY),
+                        "seconds",
+                        cx,
+                    ))
+                    .under_all(error(
+                        STOP_DELAY_ERROR,
+                        self.refusal(Field::StopDelaySeconds),
+                        cx,
+                    )),
             )
+            .row(
+                Setting::new("Console log")
+                    .help(
+                        "The file that tells Valet when a match starts. Choose it yourself only \
+                         if Deadlock is not installed through Steam.",
+                    )
+                    .control(
+                        h_flex()
+                            .gap_2()
+                            .when(self.console_log.is_some(), |row| {
+                                row.child(
+                                    Button::new(CLEAR_CONSOLE_LOG)
+                                        .ghost()
+                                        .label("Clear")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.console_log = None;
+                                            this.save(cx);
+                                        })),
+                                )
+                            })
+                            .child(Button::new(CHOOSE_CONSOLE_LOG).label("Choose…").on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.pick(
+                                        false,
+                                        "Choose Deadlock's console log",
+                                        |this, file| this.console_log = Some(file),
+                                        cx,
+                                    );
+                                }),
+                            )),
+                    )
+                    .under(path(
+                        CONSOLE_LOG,
+                        self.console_log.as_ref(),
+                        NO_CONSOLE_LOG,
+                        cx,
+                    )),
+            );
+        let about = Section::new("About").row(self.update.clone());
+        vec![
+            startup.into_any_element(),
+            deadlock.into_any_element(),
+            about.into_any_element(),
+        ]
+    }
+
+    fn folder(&self, cx: &Context<Self>) -> Section {
+        let folder = Setting::new("Recordings folder")
+            .help("Every game gets a folder of its own inside it.")
+            .control(
+                Button::new(CHOOSE_FOLDER)
+                    .label("Choose…")
+                    .when(self.recordings_folder.is_none(), ButtonVariants::primary)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.pick(
+                            true,
+                            "Choose the recordings folder",
+                            |this, folder| this.recordings_folder = Some(folder),
+                            cx,
+                        );
+                    })),
+            )
+            .under(path(FOLDER, self.recordings_folder.as_ref(), NO_FOLDER, cx));
+        // Cloud folders (#47): a button for each provider found, and what
+        // holds for a folder inside one.
+        let in_provider = self.provider_of(self.recordings_folder.as_ref());
+        let others: Vec<_> = self
+            .found
+            .iter()
+            .filter(|found| Some(found.provider) != in_provider)
+            .collect();
+        let cloud = (!others.is_empty()).then(|| {
+            Setting::new("Keep them in the cloud")
+                .help("Your recordings are then on your other devices too.")
+                .control(h_flex().gap_2().children(others.iter().map(|found| {
+                    let suggestion = found.suggestion().to_string_lossy().into_owned();
+                    Button::new(use_provider(found.provider))
+                        .label(format!("Use {}", found.provider.name()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.recordings_folder = Some(suggestion.clone());
+                            this.save(cx);
+                        }))
+                })))
+        });
+        let free_up = in_provider
+            .is_some_and(|provider| provider.frees_space())
+            .then(|| {
+                Setting::new("Free up space")
+                    .help(
+                        "Once a recording is uploaded, the copy on this PC is removed. It stays \
+                         in your library and is downloaded when you play it.",
+                    )
+                    .control(
+                        Switch::new(FREE_UP_SPACE)
+                            .accessibility_label("Free up space")
+                            .checked(self.free_up_space)
+                            .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                this.free_up_space = *checked;
+                                this.save(cx);
+                            })),
+                    )
+            });
+        let note = in_provider
+            .and_then(retention::does_nothing_text)
+            .map(|why| {
+                Label::new(why)
+                    .id(CLOUD_NOTE)
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+            });
+        Section::new("Where recordings go")
+            .row(folder)
+            .rows(cloud)
+            .rows(free_up)
+            .rows(note)
+    }
+
+    /// How full the saved limit is, from 0 to 1, where that is known.
+    fn fullness(&self, usage: &Usage, cx: &Context<Self>) -> Option<f32> {
+        let saved = &self.store.read(cx).saved;
+        match saved.retention_rule {
+            RetentionRule::SizeCap => {
+                let cap = retention::gib_to_bytes(saved.max_size_gb);
+                (cap > 0).then(|| usage.counted as f32 / cap as f32)
+            }
+            RetentionRule::FillDisk => {
+                let storage = self.status.read(cx).storage.as_ref()?;
+                let used = storage.total_gb.saturating_sub(storage.free_gb);
+                (storage.total_gb > 0).then(|| used as f32 / storage.total_gb as f32)
+            }
+        }
+    }
+
+    fn old_recordings(&self, cx: &Context<Self>) -> Section {
+        let muted = cx.theme().muted_foreground;
+        let fill_disk = self.retention_rule == RetentionRule::FillDisk;
+        // How much the library holds and where the saved rule's limit is
+        // (#46).
+        let usage = self.usage.map(|usage| {
+            let fullness = self.fullness(&usage, cx).map(|full| {
+                Progress::new("storage-used")
+                    .value(full.clamp(0., 1.) * 100.)
+                    .when(full >= 0.95, |bar| bar.color(cx.theme().warning))
+            });
+            v_flex()
+                .gap_2()
+                .child(
+                    Label::new(retention::usage_text(&usage))
+                        .id(USAGE)
+                        .text_sm()
+                        .font_weight(gpui_kit::FontWeight::MEDIUM),
+                )
+                .children(fullness)
+                .child(
+                    Label::new(self.limit(&usage, cx))
+                        .id(LIMIT)
+                        .text_sm()
+                        .text_color(muted),
+                )
+        });
+        let provider = self.provider_of(self.recordings_folder.as_ref());
+        let rule = Setting::new("Make room for new recordings")
+            .under_all(
+                retention::rule_text(provider)
+                    .map(|text| Label::new(text).id(RULE).text_sm().text_color(muted)),
+            )
+            .under(
+                RadioGroup::vertical("retention-rule")
+                    .selected_index(Some(usize::from(fill_disk)))
+                    .child(Radio::new(RULE_SIZE_CAP).label("When recordings reach a size I choose"))
+                    .child(Radio::new(RULE_FILL_DISK).label("Only when the disk is nearly full"))
+                    .on_change(cx.listener(|this, rule: &usize, _, cx| {
+                        this.retention_rule = match rule {
+                            0 => RetentionRule::SizeCap,
+                            _ => RetentionRule::FillDisk,
+                        };
+                        this.refusals.clear();
+                        cx.notify();
+                    })),
+            );
+        let size_cap = (!fill_disk).then(|| {
+            Setting::new("Use at most")
+                .control(number(Input::new(&self.max_size_gb).id(SIZE_CAP), "GB", cx))
+                .under_all(error(SIZE_CAP_ERROR, self.refusal(Field::MaxSizeGb), cx))
+        });
+        let reserve = fill_disk.then(|| {
+            let automatic = RadioGroup::vertical("free-space-reserve")
+                .selected_index(Some(usize::from(self.manual_reserve)))
+                .child(Radio::new(RESERVE_AUTOMATIC).label("Enough for a long recording"))
+                .child(Radio::new(RESERVE_MANUAL).label("A size I choose"))
+                .on_change(cx.listener(|this, reserve: &usize, _, cx| {
+                    this.manual_reserve = *reserve == 1;
+                    this.refusals.clear();
+                    cx.notify();
+                }));
+            Setting::new("Always leave free")
+                .under(automatic)
+                .when(self.manual_reserve, |setting| {
+                    setting.under(number(Input::new(&self.reserve_gb).id(RESERVE), "GB", cx))
+                })
+                .under_all(error(RESERVE_ERROR, self.refusal(Field::ReserveGb), cx))
+                .under_all(
+                    self.storage(cx)
+                        .map(|storage| Label::new(storage).id(STORAGE).text_sm().text_color(muted)),
+                )
+        });
+        let apply = self.limits_changed(cx).then(|| {
+            Setting::new("Use this from now on?")
+                .under(
+                    Label::new(retention::apply_text(self.retention_rule, provider))
+                        .id(APPLY_EFFECT)
+                        .text_sm()
+                        .text_color(muted),
+                )
+                .control(
+                    h_flex()
+                        .gap_2()
+                        .child(Button::new(CANCEL).ghost().label("Cancel").on_click(
+                            cx.listener(|this, _, window, cx| this.show_limits(window, cx)),
+                        ))
+                        .child(Button::new(SAVE).primary().label("Apply").on_click(
+                            cx.listener(|this, _, window, cx| this.apply_limits(window, cx)),
+                        )),
+                )
+        });
+        Section::new("Old recordings")
+            .rows(usage)
+            .row(rule)
+            .rows(size_cap)
+            .rows(reserve)
+            .rows(apply)
+    }
+}
+
+impl Render for SettingsPage {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let failed = self.message.clone().map(|message| {
+            Banner::new(Tone::Problem, Label::new(message).id(SAVE_MESSAGE)).into_any_element()
+        });
+        let (about, parts) = match self.part {
+            SettingsPart::General => ("", self.general(cx)),
+            SettingsPart::Storage => {
+                let warning = self.cloud_warning.clone().map(|warning| {
+                    Banner::new(Tone::Warning, Label::new(warning).id(CLOUD_WARNING))
+                        .into_any_element()
+                });
+                let mut parts: Vec<_> = warning.into_iter().collect();
+                parts.push(self.folder(cx).into_any_element());
+                parts.push(self.old_recordings(cx).into_any_element());
+                (
+                    "Where your videos live, and how much room they take.",
+                    parts,
+                )
+            }
+        };
+        ui::page(
+            "settings-fields",
+            self.part.name(),
+            about,
+            cx,
+            failed.into_iter().chain(parts).collect(),
+        )
     }
 }
 
@@ -771,6 +864,7 @@ mod tests {
     use gpui_kit::{App, TestAppContext};
     use recorder_core::engine::Storage;
     use recorder_core::retention::GIB;
+    use recorder_core::settings::Settings;
 
     use super::*;
     use crate::app::{self, AppEvent};
@@ -781,7 +875,7 @@ mod tests {
     use crate::window::testing::open_page;
     use recorder_core::report::ReportSource;
 
-    /// The app with its window on the settings page, a settings file in a
+    /// The app with its window on the Storage page, a settings file in a
     /// temp folder, and the far end of what the engine thread would hear.
     struct Fixture {
         path: PathBuf,
@@ -850,7 +944,7 @@ mod tests {
                 dir,
             };
             fixture.in_window(cx, |window, cx| {
-                open_page(PAGE, window, cx);
+                open_page(STORAGE_PAGE, window, cx);
             });
             fixture
         }
@@ -911,8 +1005,18 @@ mod tests {
             cx.run_until_parked();
         }
 
-        fn save(&self, cx: &mut TestAppContext) {
+        /// Puts changed limits into use.
+        fn apply(&self, cx: &mut TestAppContext) {
             self.click(SAVE, cx);
+        }
+
+        /// Brings the General page forward.
+        fn general(&self, cx: &mut TestAppContext) {
+            self.in_window(cx, |window, cx| open_page(GENERAL, window, cx));
+        }
+
+        fn storage(&self, cx: &mut TestAppContext) {
+            self.in_window(cx, |window, cx| open_page(STORAGE_PAGE, window, cx));
         }
 
         fn file(&self) -> Settings {
@@ -953,9 +1057,10 @@ mod tests {
         let f = Fixture::new(saved, cx);
 
         assert_eq!(f.shown(FOLDER, cx).unwrap(), "/videos/deadlock");
-        assert_eq!(f.shown(CONSOLE_LOG, cx).unwrap(), NO_CONSOLE_LOG);
         assert!(f.checked(RULE_SIZE_CAP, cx));
         assert_eq!(f.shown(SIZE_CAP, cx).unwrap(), "120");
+        f.general(cx);
+        assert_eq!(f.shown(CONSOLE_LOG, cx).unwrap(), NO_CONSOLE_LOG);
         assert_eq!(f.shown(STOP_DELAY, cx).unwrap(), "25");
         assert!(!f.checked(FOCUS_ON_MATCH_START, cx));
     }
@@ -974,12 +1079,6 @@ mod tests {
 
         f.choose(CHOOSE_FOLDER, &videos, cx);
         assert_eq!(f.shown(FOLDER, cx).unwrap(), text(&videos));
-        assert_eq!(
-            f.file().recordings_folder,
-            None,
-            "nothing is saved before Save"
-        );
-        f.save(cx);
 
         let expected = Settings {
             recordings_folder: Some(text(&videos)),
@@ -987,7 +1086,7 @@ mod tests {
         };
         assert_eq!(f.file(), expected);
         assert_eq!(f.applied(), [expected]);
-        assert_eq!(f.shown(SAVE_MESSAGE, cx).unwrap(), SAVED);
+        assert_eq!(f.shown(SAVE_MESSAGE, cx), None);
     }
 
     #[gpui_kit::test]
@@ -1010,7 +1109,6 @@ mod tests {
         let f = Fixture::new(Settings::default(), cx);
         let videos = f.folder("videos");
         f.choose(CHOOSE_FOLDER, &videos, cx);
-        f.save(cx);
 
         f.events
             .send_blocking(AppEvent::OpenRecordingsFolder)
@@ -1024,12 +1122,73 @@ mod tests {
     fn a_typed_size_cap_is_saved(cx: &mut TestAppContext) {
         let f = Fixture::new(Settings::default(), cx);
 
+        assert_eq!(f.shown(SAVE, cx), None, "nothing to apply yet");
         f.type_into(SIZE_CAP, "80", cx);
-        f.save(cx);
+        assert_eq!(f.applied().len(), 0, "a limit waits for Apply");
+        f.apply(cx);
 
         assert_eq!(f.file().max_size_gb, 80.0);
         assert_eq!(f.file().retention_rule, RetentionRule::SizeCap);
         assert_eq!(f.applied().len(), 1);
+        assert_eq!(f.shown(SAVE, cx), None);
+    }
+
+    #[gpui_kit::test]
+    fn a_changed_limit_can_be_taken_back(cx: &mut TestAppContext) {
+        let f = Fixture::new(Settings::default(), cx);
+        let before = f.shown(SIZE_CAP, cx);
+
+        f.type_into(SIZE_CAP, "5", cx);
+        f.click(RULE_FILL_DISK, cx);
+        f.click(CANCEL, cx);
+
+        assert!(f.checked(RULE_SIZE_CAP, cx));
+        assert_eq!(f.shown(SIZE_CAP, cx), before);
+        assert_eq!(f.applied(), []);
+    }
+
+    #[gpui_kit::test]
+    fn another_change_does_not_carry_a_limit_that_was_not_applied(cx: &mut TestAppContext) {
+        let f = Fixture::new(Settings::default(), cx);
+        f.type_into(SIZE_CAP, "5", cx);
+
+        f.general(cx);
+        f.click(FOCUS_ON_MATCH_START, cx);
+
+        assert!(!f.file().focus_on_match_start);
+        assert_eq!(f.file().max_size_gb, Settings::default().max_size_gb);
+    }
+
+    #[gpui_kit::test]
+    fn a_refused_stop_delay_does_not_keep_a_new_folder_from_being_saved(cx: &mut TestAppContext) {
+        let f = Fixture::new(Settings::default(), cx);
+        let videos = f.folder("elsewhere");
+        f.general(cx);
+        f.type_into(STOP_DELAY, "soon", cx);
+        assert!(f.shown(STOP_DELAY_ERROR, cx).is_some());
+
+        f.storage(cx);
+        f.choose(CHOOSE_FOLDER, &videos, cx);
+
+        assert_eq!(f.file().recordings_folder, Some(text(&videos)));
+        f.general(cx);
+        assert!(f.shown(STOP_DELAY_ERROR, cx).is_some(), "still not saved");
+    }
+
+    #[gpui_kit::test]
+    fn a_new_limit_says_what_is_deleted_and_when_before_it_is_applied(cx: &mut TestAppContext) {
+        let f = Fixture::new(Settings::default(), cx);
+        assert_eq!(f.shown(APPLY_EFFECT, cx), None);
+
+        f.type_into(SIZE_CAP, "5", cx);
+        assert!(
+            f.shown(APPLY_EFFECT, cx)
+                .unwrap()
+                .ends_with("after the next game closes.")
+        );
+
+        f.click(RULE_FILL_DISK, cx);
+        assert!(f.shown(APPLY_EFFECT, cx).unwrap().ends_with("right away."));
     }
 
     #[gpui_kit::test]
@@ -1039,14 +1198,14 @@ mod tests {
         f.click(RULE_FILL_DISK, cx);
         assert_eq!(f.shown(SIZE_CAP, cx), None, "the size cap is not in use");
         assert!(f.checked(RESERVE_AUTOMATIC, cx));
-        f.save(cx);
+        f.apply(cx);
 
         assert_eq!(f.file().retention_rule, RetentionRule::FillDisk);
         assert!(!f.file().manual_reserve);
 
         f.click(RESERVE_MANUAL, cx);
         f.type_into(RESERVE, "75", cx);
-        f.save(cx);
+        f.apply(cx);
 
         let file = f.file();
         assert!(file.manual_reserve);
@@ -1060,11 +1219,11 @@ mod tests {
         let log = f.dir.path().join("console.log");
         fs::write(&log, "").unwrap();
 
+        f.general(cx);
         f.type_into(STOP_DELAY, "45", cx);
         f.click(FOCUS_ON_MATCH_START, cx);
         f.choose(CHOOSE_CONSOLE_LOG, &log, cx);
         assert_eq!(f.shown(CONSOLE_LOG, cx).unwrap(), text(&log));
-        f.save(cx);
 
         let expected = Settings {
             stop_delay_seconds: 45,
@@ -1073,7 +1232,7 @@ mod tests {
             ..Settings::default()
         };
         assert_eq!(f.file(), expected);
-        assert_eq!(f.applied(), [expected]);
+        assert_eq!(f.applied().last(), Some(&expected), "each as it is made");
     }
 
     #[gpui_kit::test]
@@ -1084,9 +1243,9 @@ mod tests {
         };
         let f = Fixture::new(saved, cx);
 
+        f.general(cx);
         f.click(CLEAR_CONSOLE_LOG, cx);
         assert_eq!(f.shown(CONSOLE_LOG, cx).unwrap(), NO_CONSOLE_LOG);
-        f.save(cx);
 
         assert_eq!(f.file().console_log, None);
     }
@@ -1096,31 +1255,58 @@ mod tests {
         let f = Fixture::new(Settings::default(), cx);
 
         f.type_into(SIZE_CAP, "lots", cx);
-        f.type_into(STOP_DELAY, "601", cx);
-        f.save(cx);
-
+        f.apply(cx);
         assert_eq!(
             f.shown(SIZE_CAP_ERROR, cx).unwrap(),
             "Enter a size of 1 GB or more."
         );
+        assert_eq!(f.shown(SAVE_MESSAGE, cx), None);
+
+        f.type_into(SIZE_CAP, "90", cx);
+        assert_eq!(f.shown(SIZE_CAP_ERROR, cx), None, "mended");
+        f.apply(cx);
+        assert_eq!(f.file().max_size_gb, 90.0);
+
+        f.general(cx);
+        f.applied();
+        f.type_into(STOP_DELAY, "", cx);
+        f.type_into(STOP_DELAY, "x", cx);
         assert_eq!(
             f.shown(STOP_DELAY_ERROR, cx).unwrap(),
             "Enter a whole number of seconds, from 0 to 600."
         );
-        assert_eq!(f.shown(SAVE_MESSAGE, cx), None);
-        assert_eq!(f.file(), Settings::default());
+        let saved = Settings::default().stop_delay_seconds;
+        assert_eq!(f.file().stop_delay_seconds, saved);
         assert_eq!(f.applied(), []);
 
-        // Mending one field clears what the last save said, and the save
-        // goes through once both are mended.
-        f.type_into(SIZE_CAP, "90", cx);
-        assert_eq!(f.shown(SIZE_CAP_ERROR, cx), None);
         f.type_into(STOP_DELAY, "600", cx);
-        f.save(cx);
 
-        assert_eq!(f.file().max_size_gb, 90.0);
         assert_eq!(f.file().stop_delay_seconds, 600);
         assert_eq!(f.shown(STOP_DELAY_ERROR, cx), None);
+    }
+
+    #[gpui_kit::test]
+    fn a_refused_folder_does_not_look_saved_when_the_page_is_opened_again(cx: &mut TestAppContext) {
+        let f = Fixture::new(
+            Settings {
+                recordings_folder: Some("/videos".into()),
+                retention_rule: RetentionRule::FillDisk,
+                manual_reserve: true,
+                // More than half the fixture's disk of 1000 GB.
+                reserve_gb: 600.0,
+                ..Settings::default()
+            },
+            cx,
+        );
+        let elsewhere = f.folder("elsewhere");
+        f.choose(CHOOSE_FOLDER, &elsewhere, cx);
+        assert!(f.shown(RESERVE_ERROR, cx).is_some(), "refused, and why");
+
+        f.general(cx);
+        f.storage(cx);
+
+        assert_eq!(f.shown(FOLDER, cx).unwrap(), "/videos");
+        assert!(f.applied().is_empty());
     }
 
     #[gpui_kit::test]
@@ -1135,7 +1321,7 @@ mod tests {
 
         // The fixture's disk is 1000 GB.
         f.type_into(RESERVE, "501", cx);
-        f.save(cx);
+        f.apply(cx);
 
         assert_eq!(
             f.shown(RESERVE_ERROR, cx).unwrap(),
@@ -1154,8 +1340,8 @@ mod tests {
         fs::remove_file(&f.path).unwrap();
         fs::create_dir(&f.path).unwrap();
 
+        f.general(cx);
         f.type_into(STOP_DELAY, "30", cx);
-        f.save(cx);
 
         let message = f.shown(SAVE_MESSAGE, cx).unwrap();
         assert!(
@@ -1173,11 +1359,12 @@ mod tests {
         let windows = Rc::new(FakeStartWithWindows::default());
         *windows.enabled.borrow_mut() = true;
         let f = Fixture::with(Settings::default(), windows, cx);
+        f.general(cx);
         assert!(f.checked(START_WITH_WINDOWS, cx));
 
         f.click(START_WITH_WINDOWS, cx);
 
-        assert!(!*f.windows.enabled.borrow(), "applied without Save");
+        assert!(!*f.windows.enabled.borrow(), "applied at once");
         assert!(!f.checked(START_WITH_WINDOWS, cx));
         assert_eq!(f.applied(), [], "it is not a setting in the file");
     }
@@ -1187,6 +1374,7 @@ mod tests {
         let windows = Rc::new(FakeStartWithWindows::default());
         *windows.fails.borrow_mut() = Some("Could not change the startup entry: denied".into());
         let f = Fixture::with(Settings::default(), windows, cx);
+        f.general(cx);
 
         f.click(START_WITH_WINDOWS, cx);
 
@@ -1243,8 +1431,8 @@ mod tests {
         };
         assert_eq!(fifth_row(cx), None, "not on the settings page");
 
+        f.general(cx);
         f.type_into(STOP_DELAY, "45", cx);
-        f.save(cx);
 
         assert_eq!(f.file().stop_delay_seconds, 45);
         assert_eq!(f.file().sound, saved.sound);
@@ -1252,7 +1440,7 @@ mod tests {
         f.in_window(cx, |window, cx| {
             open_page(crate::pages::sound::PAGE, window, cx);
         });
-        assert_eq!(fifth_row(cx).as_deref(), Some("spotify"));
+        assert_eq!(fifth_row(cx).as_deref(), Some("Spotify"));
     }
 
     // The library's usage and the rule's limit (#46).
@@ -1296,9 +1484,9 @@ mod tests {
         });
         // Coming back to the page measures the library again.
         f.in_window(cx, |window, cx| {
-            open_page(crate::pages::status::PAGE, window, cx);
+            open_page(crate::pages::library::PAGE, window, cx);
         });
-        f.in_window(cx, |window, cx| open_page(PAGE, window, cx));
+        f.in_window(cx, |window, cx| open_page(STORAGE_PAGE, window, cx));
         (f, videos)
     }
 
@@ -1316,8 +1504,7 @@ mod tests {
         );
         assert_eq!(
             f.shown(LIMIT, cx).unwrap(),
-            "The size cap counts 4.0 MB: what the app recorded and you have not kept. Past \
-             1.0 GB it deletes the oldest."
+            "Recordings made by the app that you haven't kept use 4.0 MB of 1.0 GB. Past that, the oldest are deleted."
         );
     }
 
@@ -1328,11 +1515,10 @@ mod tests {
             ..Settings::default()
         };
         let (f, _videos) = library(saved, cx);
-        let limit = "Fill the disk may delete 4.0 MB: what the app recorded and you have not kept. \
-                     It deletes the oldest when";
+        let limit = "Recordings made by the app that you haven't kept use 4.0 MB. The oldest are deleted when";
         assert_eq!(
             f.shown(LIMIT, cx).unwrap(),
-            format!("{limit} the disk runs short of its free-space reserve.")
+            format!("{limit} the disk is nearly full.")
         );
 
         let status = Status {
@@ -1363,8 +1549,6 @@ mod tests {
         let videos = f.dir.path().join("videos");
         video(&videos, "Hollow Mole/session.mp4", 3);
         f.choose(CHOOSE_FOLDER, &videos, cx);
-        assert_eq!(f.shown(USAGE, cx), None, "not saved yet");
-        f.save(cx);
 
         assert_eq!(
             f.shown(USAGE, cx).unwrap(),
@@ -1389,9 +1573,9 @@ mod tests {
     /// Leaves the page and comes back, which looks at the PC again.
     fn reopen(f: &Fixture, cx: &mut TestAppContext) {
         f.in_window(cx, |window, cx| {
-            open_page(crate::pages::status::PAGE, window, cx);
+            open_page(crate::pages::library::PAGE, window, cx);
         });
-        f.in_window(cx, |window, cx| open_page(PAGE, window, cx));
+        f.in_window(cx, |window, cx| open_page(STORAGE_PAGE, window, cx));
     }
 
     #[gpui_kit::test]
@@ -1427,8 +1611,6 @@ mod tests {
 
         let folder = onedrive.join("Valet");
         assert_eq!(f.shown(FOLDER, cx).unwrap(), text(&folder));
-        assert_eq!(f.file().recordings_folder, None, "not saved yet");
-        f.save(cx);
         assert_eq!(f.file().recordings_folder, Some(text(&folder)));
         assert!(folder.is_dir(), "the folder is made");
     }
@@ -1443,7 +1625,6 @@ mod tests {
         assert_eq!(f.shown(CLOUD_NOTE, cx), None);
 
         f.click(FREE_UP_SPACE, cx);
-        f.save(cx);
 
         assert!(!f.file().free_up_space);
         assert!(!f.applied().last().unwrap().free_up_space);
@@ -1468,9 +1649,7 @@ mod tests {
                            deleting a file there deletes it from the cloud.";
         assert_eq!(f.shown(CLOUD_NOTE, cx).unwrap(), WHY);
 
-        // Saved, the rule's own line says it too.
-        video(&disk.join("My Drive/Valet"), "a.mp4", 1);
-        f.save(cx);
+        // The rule's own line says it too.
         assert_eq!(f.shown(LIMIT, cx).unwrap(), WHY);
         assert_eq!(f.shown(CLOUD_WARNING, cx), None);
     }
@@ -1501,8 +1680,8 @@ mod tests {
         );
         assert_eq!(
             f.shown(LIMIT, cx).unwrap(),
-            "The size cap counts 4.0 MB: the local copies of what the app recorded and you have \
-             not kept. Past 1.0 GB it frees the oldest, which stay in OneDrive."
+            "Local copies of recordings made by the app that you haven't kept use 4.0 MB of 1.0 GB. Past that, the \
+             oldest are removed from this PC and stay in OneDrive."
         );
     }
 
@@ -1510,7 +1689,6 @@ mod tests {
     fn a_provider_that_is_not_running_is_warned_about(cx: &mut TestAppContext) {
         let (f, onedrive) = with_onedrive(Settings::default(), cx);
         f.click(use_provider(Provider::OneDrive), cx);
-        f.save(cx);
         assert_eq!(f.shown(CLOUD_WARNING, cx), None, "OneDrive runs");
 
         f.library.pc.run(Provider::OneDrive, false);

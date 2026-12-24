@@ -12,13 +12,14 @@ use std::sync::{Arc, mpsc};
 
 use gpui_kit::component::button::Button;
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{ActiveTheme, Disableable, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Global, SharedString, Window};
+use gpui_kit::{App, Context, Global, SharedString, Window, div};
 use recorder_core::recorder_process::ShortRecording;
 use recorder_core::test_recording::TestRecordingError;
 
 use crate::engine::EngineRequest;
+use crate::ui::Setting;
 
 /// The element id of the button.
 pub const RECORD: &str = "make-test-recording";
@@ -63,7 +64,7 @@ pub fn explain(error: &TestRecordingError) -> String {
             "A match is in progress, so the test was not run. Try again once it is over.".into()
         }
         TestRecordingError::NoRecordingsFolder => {
-            "No recordings folder is set. Choose one in Settings, then test again.".into()
+            "Choose a recordings folder in the Storage settings first, then test again.".into()
         }
         TestRecordingError::RecorderFailed { detail } => detail.clone(),
         // ShadowPlay's failures, which this app's recorder never has.
@@ -146,7 +147,7 @@ pub fn describe(recording: &ShortRecording) -> String {
 impl Render for TestRecordingPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if cx.try_global::<TestRecorder>().is_none() {
-            return v_flex();
+            return div().into_any_element();
         }
         let recording = matches!(self.state, State::Recording);
         let (result, failed): (SharedString, bool) = match &self.state {
@@ -159,17 +160,18 @@ impl Render for TestRecordingPage {
             true => cx.theme().danger,
             false => cx.theme().muted_foreground,
         };
-        v_flex()
-            .gap_2()
-            .child(
+        let said = !matches!(self.state, State::NotRun);
+        Setting::new("Try it out")
+            .help("Records your screen for a few seconds, to see that everything works.")
+            .control(
                 Button::new(RECORD)
                     .label("Make a test recording")
-                    .outline()
                     .loading(recording)
                     .disabled(recording)
                     .on_click(cx.listener(|page, _, _, cx| page.record(cx))),
             )
-            .child(Label::new(result).id(RESULT).text_sm().text_color(colour))
+            .under_all(said.then(|| Label::new(result).id(RESULT).text_sm().text_color(colour)))
+            .into_any_element()
     }
 }
 
@@ -347,7 +349,7 @@ mod tests {
         );
         assert_eq!(
             explain(&TestRecordingError::NoRecordingsFolder),
-            "No recordings folder is set. Choose one in Settings, then test again."
+            "Choose a recordings folder in the Storage settings first, then test again."
         );
         assert_eq!(
             explain(&TestRecordingError::RecorderFailed {

@@ -43,9 +43,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{
-    ActiveTheme, Disableable, Selectable, Sizable, StyledExt, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, Bounds, ClickEvent, Context, DispatchPhase, ElementId, Entity, EventEmitter, FocusHandle,
@@ -65,6 +63,7 @@ use copy::{Job, Made, Order};
 
 use crate::player::Playback;
 use crate::settings::SettingsStore;
+use crate::ui;
 
 /// Element ids of what the panel shows.
 pub const PANEL: &str = "share";
@@ -318,11 +317,7 @@ impl ShareView {
     fn open(&mut self, video: PathBuf, cx: &mut Context<Self>) {
         self.shut(cx);
         self.opened += 1;
-        let title = video
-            .file_stem()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
+        let title = recorder_core::library::title(&video);
         let read = read_source(&video).and_then(|source| Ok((source, picture_of(&video)?)));
         let (source, picture, error) = match read {
             Ok((source, picture)) => (Some(source), Some(picture), None),
@@ -874,6 +869,26 @@ fn thumbnail(video: &Path, place: usize) -> Option<Arc<RenderImage>> {
     Some(Arc::new(RenderImage::new([image::Frame::new(buffer)])))
 }
 
+/// One way to share, in the column at the right: what it does over its
+/// controls.
+fn tile(icon: IconName, title: &'static str, cx: &App) -> gpui_kit::Div {
+    let theme = cx.theme();
+    v_flex()
+        .flex_shrink_0()
+        .gap_3()
+        .p_4()
+        .rounded_xl()
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.title_bar)
+        .child(
+            h_flex()
+                .gap_2()
+                .child(Icon::new(icon).small().text_color(theme.muted_foreground))
+                .child(Label::new(title).text_sm().font_semibold()),
+        )
+}
+
 impl Render for ShareView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_the_clock(window);
@@ -894,14 +909,18 @@ impl Render for ShareView {
         let muted = cx.theme().muted_foreground;
 
         let top_bar = h_flex()
+            .flex_shrink_0()
             .gap_3()
-            .p_2()
+            .pl_5()
+            .pr_3()
+            .py_3()
             .items_center()
             .child(
                 Label::new(format!("Share {}", open.title))
                     .id(TITLE)
                     .flex_1()
                     .min_w_0()
+                    .font_semibold()
                     .truncate(),
             )
             .child(
@@ -950,7 +969,7 @@ impl Render for ShareView {
             .flex_1()
             .min_h_0()
             .w_full()
-            .rounded_md()
+            .rounded_lg()
             .overflow_hidden()
             .bg(gpui_kit::black())
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.play_or_pause(cx)))
@@ -1014,11 +1033,12 @@ impl Render for ShareView {
                 .aria_selected(size == chosen)
                 .test_support()
                 .child(
-                    Button::new(("share-size-button", size as usize))
-                        .small()
-                        .label(size.label())
-                        .selected(size == chosen)
-                        .on_click(cx.listener(move |this, _, _, cx| this.choose(size, cx))),
+                    ui::segment(
+                        ("share-size-button", size as usize),
+                        size.label(),
+                        size == chosen,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.choose(size, cx))),
                 )
         });
         let copy_label = match &open.job {
@@ -1039,13 +1059,8 @@ impl Render for ShareView {
             Said::TooLong { .. } => None,
             Said::ReadyToDrag => Some((drag::READY.to_string(), cx.theme().success)),
         });
-        let copy_tile = v_flex()
-            .gap_2()
-            .p_3()
-            .rounded_md()
-            .border_1()
-            .border_color(cx.theme().border)
-            .child(h_flex().gap_1().flex_wrap().children(sizes))
+        let copy_tile = tile(IconName::Copy, "Copy to paste anywhere", cx)
+            .child(ui::segments(cx).flex_wrap().children(sizes))
             .child(
                 Button::new(COPY)
                     .primary()
@@ -1061,21 +1076,29 @@ impl Render for ShareView {
                 Label::new(text).id(COPY_STATE).text_sm().text_color(colour)
             }));
         let where_to = v_flex()
-            .w(px(230.))
+            .id("share-where")
+            .w(px(332.))
+            .h_full()
             .flex_shrink_0()
-            .gap_2()
-            .child(Label::new("Where to?").id(WHERE_TO).font_semibold())
+            .gap_3()
+            .overflow_y_scroll()
+            .child(
+                Label::new("Where to?")
+                    .id(WHERE_TO)
+                    .text_sm()
+                    .text_color(muted),
+            )
             .child(copy_tile)
-            // Send to phone (#51).
-            .child(self.phone_tile(cx))
             // The sites' tiles (#53).
-            .child(site_tiles);
+            .child(site_tiles)
+            // Send to phone (#51).
+            .child(self.phone_tile(cx));
 
         let left = v_flex()
             .flex_1()
             .min_w_0()
             .h_full()
-            .gap_2()
+            .gap_3()
             .child(preview)
             .children(strip)
             .children(under_strip)
@@ -1108,7 +1131,10 @@ impl Render for ShareView {
                     .left(px(EDGE))
                     .right(px(EDGE))
                     .overflow_hidden()
-                    .rounded_lg()
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(cx.theme().input)
+                    .shadow_lg()
                     .bg(cx.theme().background)
                     .occlude()
                     .child(top_bar)
@@ -1117,9 +1143,9 @@ impl Render for ShareView {
                             .flex_1()
                             .min_h_0()
                             .items_start()
-                            .gap_4()
-                            .px_4()
-                            .pb_4()
+                            .gap_5()
+                            .px_5()
+                            .pb_5()
                             .child(left)
                             .child(where_to),
                     )

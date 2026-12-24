@@ -1,28 +1,31 @@
-//! The Quality page: how recordings look and how big they are. A level, a
-//! codec, a resolution and a frame rate, edited as a draft and saved with
-//! one button, like the settings page.
+//! The Recording page: how recordings look, how big they are, and what they
+//! are a picture of ([`CapturePage`]). A change is saved as it is made.
 //!
-//! The page only offers what the core's rules allow (`recorder_core::quality`):
-//! no resolution above the screen's, and a warning for a frame rate the
-//! screen does not show. It also says what the choice comes to on this
-//! screen, in the core's own numbers. A saved change is used from the next
-//! recording; the built-in recorder sees to that.
+//! The page only offers what the core's rules allow (`recorder_core::quality`)
+//! and what is of use on this screen: no resolution above the screen's, and
+//! no frame rate it does not show unless one is chosen, which is then warned
+//! about. Each level says what an hour of play takes, in the core's own
+//! numbers. A saved change is used from the next recording; the built-in
+//! recorder sees to that.
 
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme, Disableable, StyledExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, Entity, SharedString, Subscription, Window, div, px};
-use recorder_core::quality::{Codec, FRAME_RATES, Level, Resolution, Screen, above_refresh_rate};
+use recorder_core::quality::{
+    Codec, FRAME_RATES, Level, Quality, Resolution, Screen, above_refresh_rate,
+};
 use recorder_core::settings::{Draft, Field, QualityDraft, Refusal, Settings};
 
+use crate::pages::capture::CapturePage;
 use crate::settings::{SaveError, SettingsStore};
+use crate::ui::{self, Banner, Section, Setting, Tone};
 
-/// Shown on the page's tab.
-pub const PAGE: &str = "Quality";
+/// The page's name in the sidebar.
+pub const PAGE: &str = "Recording";
 
 // Element ids. Each choice is a radio with an id of its own, below.
 pub const CUSTOM_QUALITY: &str = "custom-quality";
@@ -33,11 +36,19 @@ pub const CUSTOM_TOP_ERROR: &str = "custom-top-bitrate-error";
 pub const FRAME_RATE_WARNING: &str = "frame-rate-warning";
 /// What the choice comes to on this screen.
 pub const SUMMARY: &str = "quality-summary";
-pub const SAVE: &str = "save-quality";
-/// What the last save came to, beside the save button.
+/// Why the last change could not be stored.
 pub const SAVE_MESSAGE: &str = "save-quality-message";
+/// Shows and hides what most people never need.
+pub const ADVANCED: &str = "quality-advanced";
 
-pub const SAVED: &str = "Saved. Used from the next recording.";
+/// The levels to choose from, with what each is good for. Custom is a
+/// switch under Advanced.
+const LEVELS: [(Level, &str); 4] = [
+    (Level::Light, "Small files, good for long sessions."),
+    (Level::Balanced, "Looks good and keeps files reasonable."),
+    (Level::High, "Sharp even when a lot is moving."),
+    (Level::Ultra, "The sharpest picture, for editing."),
+];
 
 // HDR recordings (#88).
 pub const HDR: &str = "hdr";
@@ -97,8 +108,11 @@ pub struct QualityPage {
     hdr: bool,
     /// The core's refusals from the last save.
     refusals: Vec<Refusal>,
-    /// What the last save came to, and whether that is an error.
-    message: Option<(SharedString, bool)>,
+    /// Why the last change could not be stored.
+    message: Option<SharedString>,
+    advanced_open: bool,
+    /// What is recorded.
+    capture: Entity<CapturePage>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -113,7 +127,12 @@ impl QualityPage {
             cx.subscribe(&custom_quality, Self::on_typed),
             cx.subscribe(&custom_top_mbps, Self::on_typed),
         ];
+        // Whoever chose one of these finds it again.
+        let advanced_open =
+            draft.level == Level::Custom || draft.hdr || draft.codec != Quality::default().codec;
         Self {
+            capture: cx.new(|cx| CapturePage::new(store.clone(), cx)),
+            advanced_open,
             store,
             level: draft.level,
             codec: draft.codec,
@@ -142,21 +161,14 @@ impl QualityPage {
         }
     }
 
-    /// An edit makes what the last save said out of date.
-    fn edited(&mut self, cx: &mut Context<Self>) {
-        self.refusals.clear();
-        self.message = None;
-        cx.notify();
-    }
-
     fn on_typed(&mut self, _: Entity<InputState>, event: &InputEvent, cx: &mut Context<Self>) {
         if matches!(event, InputEvent::Change) {
-            self.edited(cx);
+            self.save(cx);
         }
     }
 
     /// Saves the quality and nothing else: the other settings stay as they
-    /// were last saved, whatever the settings page holds unsaved.
+    /// were last saved, whatever another page holds unsaved.
     fn save(&mut self, cx: &mut Context<Self>) {
         let draft = Draft {
             quality: self.draft(cx),
@@ -164,13 +176,14 @@ impl QualityPage {
         };
         let saved = self.store.update(cx, |store, cx| store.save(&draft, cx));
         self.refusals.clear();
+        self.message = None;
         match saved {
-            Ok(()) => self.message = Some((SAVED.into(), false)),
+            Ok(()) => {}
             Err(SaveError::Refused(refusals)) => {
                 self.refusals = refusals;
-                self.message = None;
+                self.advanced_open = true;
             }
-            Err(SaveError::Failed(message)) => self.message = Some((message.into(), true)),
+            Err(SaveError::Failed(message)) => self.message = Some(message.into()),
         }
         cx.notify();
     }
@@ -199,264 +212,250 @@ impl QualityPage {
             quality.frames_per_second,
             quality.codec.name(),
             rate.top_kbps.div_ceil(1000),
-            // Kilobits a second to gigabytes an hour.
-            (u64::from(rate.top_kbps) * 3600 / 8).div_ceil(1_000_000),
+            gigabytes_an_hour(rate.top_kbps),
         ))
     }
 }
 
-fn title(text: &'static str) -> impl IntoElement {
-    div().text_sm().font_medium().child(text)
+impl QualityPage {
+    /// How many gigabytes an hour of play takes at most at `level`, with
+    /// the rest as it is chosen.
+    fn gigabytes_an_hour(&self, level: Level, screen: Option<Screen>) -> u64 {
+        let quality = Quality {
+            level,
+            ..Quality::default()
+        };
+        let screen = screen.unwrap_or(Screen::ASSUMED);
+        let size = screen.size_at(self.resolution.height_on(screen));
+        gigabytes_an_hour(
+            quality
+                .rate(size, self.frames_per_second, self.codec)
+                .top_kbps,
+        )
+    }
+
+    fn levels(&self, screen: Option<Screen>, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let muted = cx.theme().muted_foreground;
+        let levels = LEVELS.map(|(level, about)| {
+            let size = self.gigabytes_an_hour(level, screen);
+            Radio::new(level_id(level)).label(level.name()).child(
+                div()
+                    .text_sm()
+                    .text_color(muted)
+                    .child(format!("{about} Up to {size} GB an hour.")),
+            )
+        });
+        RadioGroup::vertical("quality-level")
+            .gap_3()
+            // None of them while the numbers are set by hand.
+            .selected_index(LEVELS.iter().position(|(level, _)| *level == self.level))
+            .children(levels)
+            .on_change(cx.listener(|this, chosen: &usize, _, cx| {
+                this.level = LEVELS[*chosen].0;
+                this.save(cx);
+            }))
+    }
+
+    fn resolutions(&self, screen: Option<Screen>, cx: &Context<Self>) -> impl IntoElement + use<> {
+        // Never larger than the screen: only its own size and what is
+        // below it.
+        let choices = Resolution::choices(screen);
+        let chosen = match choices.contains(&self.resolution) {
+            true => self.resolution,
+            // One saved for a larger screen records at this screen's size.
+            false => Resolution::Native,
+        };
+        ui::segments(cx).children(choices.into_iter().map(|resolution| {
+            let name = match resolution {
+                Resolution::Native => "Same as screen",
+                smaller => smaller.name(),
+            };
+            ui::segment(resolution_id(resolution), name, resolution == chosen).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    this.resolution = resolution;
+                    this.save(cx);
+                }),
+            )
+        }))
+    }
+
+    fn frame_rates(&self, screen: Option<Screen>, cx: &Context<Self>) -> impl IntoElement + use<> {
+        // More than the screen shows is only on offer while it is chosen.
+        let rates = FRAME_RATES
+            .into_iter()
+            .filter(|&rate| rate == self.frames_per_second || !above_refresh_rate(rate, screen));
+        ui::segments(cx).children(rates.map(|rate| {
+            let chosen = rate == self.frames_per_second;
+            ui::segment(frame_rate_id(rate), rate.to_string(), chosen).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.frames_per_second = rate;
+                    this.save(cx);
+                },
+            ))
+        }))
+    }
+
+    /// What most people never need: the file format, HDR, and numbers set
+    /// by hand.
+    fn advanced(&self, screen: Option<Screen>, cx: &Context<Self>) -> Section {
+        let warning = |id, text: String| {
+            Label::new(text)
+                .id(id)
+                .text_sm()
+                .text_color(cx.theme().warning)
+        };
+        let codecs = ui::segments(cx).children(Codec::ALL.map(|codec| {
+            ui::segment(codec_id(codec), codec.name(), codec == self.codec).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.codec = codec;
+                    this.save(cx);
+                },
+            ))
+        }));
+        let codec = Setting::new("Video format")
+            .help(
+                "H.264 plays everywhere. HEVC and AV1 make smaller files, if your graphics card \
+                 can record them.",
+            )
+            .control(codecs);
+        // HDR recordings (#88).
+        let hdr = Setting::new("HDR")
+            .help(
+                "Keeps the game's brightness while Windows HDR is on. Needs HEVC or AV1, and an \
+                 HDR screen to watch on.",
+            )
+            .control(
+                Switch::new(HDR)
+                    .accessibility_label("HDR")
+                    .checked(self.hdr)
+                    .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                        this.hdr = *checked;
+                        this.save(cx);
+                    })),
+            )
+            .under_all((self.hdr && !self.codec.holds_hdr()).then(|| {
+                warning(
+                    HDR_WARNING,
+                    format!(
+                        "{} cannot hold HDR, so recordings are made without it. Choose HEVC or \
+                         AV1 to keep the game's brightness.",
+                        self.codec.name()
+                    ),
+                )
+            }));
+        let custom = self.level == Level::Custom;
+        let by_hand = Setting::new("Set the quality by hand")
+            .help("Instead of one of the levels above.")
+            .control(
+                Switch::new(level_id(Level::Custom))
+                    .accessibility_label("Set the quality by hand")
+                    .checked(custom)
+                    .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                        this.level = match checked {
+                            true => Level::Custom,
+                            false => Quality::default().level,
+                        };
+                        this.save(cx);
+                    })),
+            );
+        let number =
+            |id, input: &Entity<InputState>| div().w(px(88.)).child(Input::new(input).id(id));
+        let refused = |id, field| {
+            self.refusal(field)
+                .map(|message| ui::problem(id, message, cx))
+        };
+        let numbers = custom.then(|| {
+            [
+                Setting::new("Quality value")
+                    .help("12 is the sharpest, 45 makes the smallest files.")
+                    .control(number(CUSTOM_QUALITY, &self.custom_quality))
+                    .under_all(refused(CUSTOM_QUALITY_ERROR, Field::CustomQuality)),
+                Setting::new("Top bitrate")
+                    .help("In Mbps. The most a busy picture may take.")
+                    .control(number(CUSTOM_TOP, &self.custom_top_mbps))
+                    .under_all(refused(CUSTOM_TOP_ERROR, Field::CustomTopMbps)),
+            ]
+        });
+        let summary = self.summary(screen, cx).map(|summary| {
+            Label::new(summary)
+                .id(SUMMARY)
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+        });
+        Section::untitled()
+            .row(codec)
+            .row(hdr)
+            .row(by_hand)
+            .rows(numbers.into_iter().flatten())
+            .rows(summary)
+    }
 }
 
-/// A line of explanation under a control.
-fn hint(text: &'static str, cx: &Context<QualityPage>) -> impl IntoElement {
-    div()
-        .text_sm()
-        .text_color(cx.theme().muted_foreground)
-        .child(text)
-}
-
-/// A message under the field it concerns.
-fn error(
-    id: &'static str,
-    message: Option<SharedString>,
-    cx: &Context<QualityPage>,
-) -> Option<impl IntoElement + use<>> {
-    message.map(|message| {
-        Label::new(message)
-            .id(id)
-            .text_sm()
-            .text_color(cx.theme().danger)
-    })
+/// Kilobits a second to gigabytes an hour.
+fn gigabytes_an_hour(kbps: u32) -> u64 {
+    (u64::from(kbps) * 3600 / 8).div_ceil(1_000_000)
 }
 
 impl Render for QualityPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let store = self.store.read(cx);
-        let screen = (store.screen)();
-        let dirty = self.draft(cx) != QualityDraft::of(&store.saved.quality);
-        let custom = self.level == Level::Custom;
-
-        let level = v_flex()
-            .gap_2()
-            .child(title("Quality"))
-            .child(
-                RadioGroup::horizontal("quality-level")
-                    .selected_index(Level::ALL.iter().position(|level| *level == self.level))
-                    .children(
-                        Level::ALL.map(|level| Radio::new(level_id(level)).label(level.name())),
-                    )
-                    .on_change(cx.listener(|this, chosen: &usize, _, cx| {
-                        this.level = Level::ALL[*chosen];
-                        this.edited(cx);
-                    })),
-            )
-            .child(hint(
-                "Light makes the smallest files, Ultra the sharpest picture.",
-                cx,
-            ))
-            .when(custom, |section| {
-                section.child(
-                    h_flex()
-                        .gap_6()
-                        .items_start()
-                        .child(
-                            v_flex()
-                                .gap_2()
-                                .child(title("Quality value (12 is sharpest, 45 smallest)"))
-                                .child(
-                                    div()
-                                        .w(px(160.))
-                                        .child(Input::new(&self.custom_quality).id(CUSTOM_QUALITY)),
-                                )
-                                .children(error(
-                                    CUSTOM_QUALITY_ERROR,
-                                    self.refusal(Field::CustomQuality),
-                                    cx,
-                                )),
-                        )
-                        .child(
-                            v_flex()
-                                .gap_2()
-                                .child(title("Top bitrate (Mbps)"))
-                                .child(
-                                    div()
-                                        .w(px(160.))
-                                        .child(Input::new(&self.custom_top_mbps).id(CUSTOM_TOP)),
-                                )
-                                .children(error(
-                                    CUSTOM_TOP_ERROR,
-                                    self.refusal(Field::CustomTopMbps),
-                                    cx,
-                                )),
-                        ),
-                )
-            });
-
-        let codec = v_flex()
-            .gap_2()
-            .child(title("Codec"))
-            .child(
-                RadioGroup::horizontal("quality-codec")
-                    .selected_index(Codec::ALL.iter().position(|codec| *codec == self.codec))
-                    .children(
-                        Codec::ALL.map(|codec| Radio::new(codec_id(codec)).label(codec.name())),
-                    )
-                    .on_change(cx.listener(|this, chosen: &usize, _, cx| {
-                        this.codec = Codec::ALL[*chosen];
-                        this.edited(cx);
-                    })),
-            )
-            .child(hint(
-                "H.264 plays everywhere. HEVC and AV1 make smaller files; a graphics card that \
-                 cannot encode the one chosen records H.264.",
-                cx,
-            ));
-
-        // Never larger than the screen: only Native and what is below it.
-        let resolutions = Resolution::choices(screen);
-        let chosen_resolution = resolutions
-            .iter()
-            .position(|resolution| *resolution == self.resolution)
-            // One saved for a larger screen records at this screen's size.
-            .unwrap_or(0);
-        let resolution = v_flex().gap_2().child(title("Resolution")).child(
-            RadioGroup::horizontal("quality-resolution")
-                .selected_index(Some(chosen_resolution))
-                .children(resolutions.iter().map(|resolution| {
-                    Radio::new(resolution_id(*resolution)).label(resolution.name())
-                }))
-                .on_change(cx.listener(move |this, chosen: &usize, _, cx| {
-                    this.resolution = resolutions[*chosen];
-                    this.edited(cx);
-                })),
-        );
-
-        let frame_rate = v_flex()
-            .gap_2()
-            .child(title("Frames a second"))
-            .child(
-                RadioGroup::horizontal("quality-frame-rate")
-                    .selected_index(
-                        FRAME_RATES
-                            .iter()
-                            .position(|rate| *rate == self.frames_per_second),
-                    )
-                    .children(
-                        FRAME_RATES
-                            .map(|rate| Radio::new(frame_rate_id(rate)).label(rate.to_string())),
-                    )
-                    .on_change(cx.listener(|this, chosen: &usize, _, cx| {
-                        this.frames_per_second = FRAME_RATES[*chosen];
-                        this.edited(cx);
-                    })),
-            )
-            .children(
-                screen
-                    .filter(|_| above_refresh_rate(self.frames_per_second, screen))
-                    .map(|screen| {
-                        Label::new(format!(
-                            "Your screen shows {} frames a second. Recording {} makes bigger \
-                             files with nothing more to see.",
-                            screen.refresh, self.frames_per_second
-                        ))
-                        .id(FRAME_RATE_WARNING)
-                        .text_sm()
-                        .text_color(cx.theme().warning)
-                    }),
-            );
-
-        // HDR recordings (#88).
-        let hdr = v_flex()
-            .gap_2()
-            .child(title("HDR"))
-            .child(
-                Switch::new(HDR)
-                    .label("Keep the game's brightness on an HDR screen")
-                    .checked(self.hdr)
-                    .on_change(cx.listener(|this, checked: &bool, _, cx| {
-                        this.hdr = *checked;
-                        this.edited(cx);
-                    })),
-            )
-            .child(hint(
-                "Recordings are HDR10 while the screen is in Windows HDR, in HEVC or AV1. \
-                 Otherwise they are made as usual, and the Status page says so.",
-                cx,
-            ))
-            .children((self.hdr && !self.codec.holds_hdr()).then(|| {
+        let screen = (self.store.read(cx).screen)();
+        let failed = self.message.clone().map(|message| {
+            Banner::new(Tone::Problem, Label::new(message).id(SAVE_MESSAGE)).into_any_element()
+        });
+        let too_fast = screen
+            .filter(|_| above_refresh_rate(self.frames_per_second, screen))
+            .map(|screen| {
                 Label::new(format!(
-                    "{} cannot hold HDR, so recordings are made without it. Choose HEVC or AV1 \
-                     to keep the game's brightness.",
-                    self.codec.name()
+                    "Your screen shows {} frames a second. Recording {} makes bigger files with \
+                     nothing more to see.",
+                    screen.refresh, self.frames_per_second
                 ))
-                .id(HDR_WARNING)
+                .id(FRAME_RATE_WARNING)
                 .text_sm()
                 .text_color(cx.theme().warning)
-            }));
-
-        let summary = self
-            .summary(screen, cx)
-            .map(|summary| Label::new(summary).id(SUMMARY).text_sm());
-
-        let save = h_flex()
-            .gap_3()
-            .justify_end()
-            .items_center()
-            .children(self.message.clone().map(|(message, is_error)| {
-                let color = if is_error {
-                    cx.theme().danger
-                } else {
-                    cx.theme().muted_foreground
-                };
-                Label::new(message)
-                    .id(SAVE_MESSAGE)
-                    .text_sm()
-                    .text_color(color)
-            }))
-            .child(
-                Button::new(SAVE)
-                    .primary()
-                    .label("Save")
-                    .disabled(!dirty)
-                    .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+            });
+        let picture = Section::new("Picture quality").row(self.levels(screen, cx));
+        let size = Section::new("Size and smoothness")
+            .row(
+                Setting::new("Resolution")
+                    .help("Smaller pictures make smaller files.")
+                    .control(self.resolutions(screen, cx)),
+            )
+            .row(
+                Setting::new("Frames a second")
+                    .help("More is smoother, and makes bigger files.")
+                    .control(self.frame_rates(screen, cx))
+                    .under_all(too_fast),
             );
-
-        // The fields scroll; the save button stays in reach below them.
-        v_flex()
-            .size_full()
+        let advanced = v_flex()
+            .gap_2()
+            .items_start()
             .child(
-                div()
-                    .id("quality-fields")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(
-                        v_flex()
-                            .gap_5()
-                            .p_6()
-                            .child(level)
-                            .child(codec)
-                            .child(resolution)
-                            .child(frame_rate)
-                            .child(hdr)
-                            .children(summary)
-                            .child(hint(
-                                "A change is used from the next recording. One in progress \
-                                 keeps the quality it began with.",
-                                cx,
-                            )),
-                    ),
+                ui::advanced(ADVANCED, self.advanced_open, cx).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        // Never closed over a number that keeps the page
+                        // from saving.
+                        this.advanced_open = !this.advanced_open || !this.refusals.is_empty();
+                        cx.notify();
+                    },
+                )),
             )
-            .child(
-                div()
-                    .px_6()
-                    .py_3()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .child(save),
-            )
+            .when(self.advanced_open, |part| {
+                part.child(self.advanced(screen, cx))
+            });
+        let parts = failed.into_iter().chain([
+            picture.into_any_element(),
+            size.into_any_element(),
+            self.capture.clone().into_any_element(),
+            advanced.into_any_element(),
+        ]);
+        ui::page(
+            "quality-fields",
+            PAGE,
+            "A change is used from the next recording on.",
+            cx,
+            parts.collect(),
+        )
     }
 }
 
@@ -467,7 +466,7 @@ mod tests {
     use std::sync::mpsc::{self, Receiver};
 
     use gpui_kit::test::TestWindowExt;
-    use gpui_kit::{App, TestAppContext, WindowOptions};
+    use gpui_kit::{App, TestAppContext, WindowOptions, size};
 
     use super::*;
     use crate::engine::EngineRequest;
@@ -520,6 +519,8 @@ mod tests {
                 .detach();
             });
             cx.run_until_parked();
+            // Tall enough for the whole page to be in view.
+            cx.simulate_window_resize(cx.windows()[0], size(px(1280.), px(1800.)));
             Self {
                 path,
                 engine,
@@ -547,6 +548,19 @@ mod tests {
 
         fn click(&self, id: &'static str, cx: &mut TestAppContext) {
             self.in_window(cx, |window, cx| window.click(id, cx));
+        }
+
+        /// With what most people never need shown.
+        fn with_advanced(
+            saved: Settings,
+            screen: fn() -> Option<Screen>,
+            cx: &mut TestAppContext,
+        ) -> Self {
+            let fixture = Self::new(saved, screen, cx);
+            if !fixture.offered(HDR, cx) {
+                fixture.click(ADVANCED, cx);
+            }
+            fixture
         }
 
         /// Replaces what the input `id` holds, as a person would.
@@ -594,7 +608,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn the_page_offers_the_levels_the_codecs_and_the_frame_rates(cx: &mut TestAppContext) {
-        let f = Fixture::new(Settings::default(), QHD_165, cx);
+        let f = Fixture::with_advanced(Settings::default(), QHD_165, cx);
 
         for level in Level::ALL {
             assert!(f.offered(level_id(level), cx), "{level:?}");
@@ -603,7 +617,8 @@ mod tests {
             assert!(f.offered(codec_id(codec), cx), "{codec:?}");
         }
         for rate in FRAME_RATES {
-            assert!(f.offered(frame_rate_id(rate), cx), "{rate}");
+            // The screen shows 165.
+            assert_eq!(f.offered(frame_rate_id(rate), cx), rate <= 165, "{rate}");
         }
         // A new install's choices are the ones shown.
         assert!(f.checked(level_id(Level::Balanced), cx));
@@ -614,7 +629,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn no_resolution_larger_than_the_screen_is_offered(cx: &mut TestAppContext) {
-        let f = Fixture::new(Settings::default(), QHD_165, cx);
+        let f = Fixture::with_advanced(Settings::default(), QHD_165, cx);
 
         assert!(f.offered(resolution_id(Resolution::Native), cx));
         assert!(f.offered(resolution_id(Resolution::P1080), cx));
@@ -632,7 +647,7 @@ mod tests {
             },
             ..Settings::default()
         };
-        let f = Fixture::new(saved, FULL_HD_60, cx);
+        let f = Fixture::with_advanced(saved, FULL_HD_60, cx);
 
         assert!(f.checked(resolution_id(Resolution::Native), cx));
         assert_eq!(
@@ -646,15 +661,12 @@ mod tests {
 
     #[gpui_kit::test]
     fn the_choices_are_saved_and_reach_the_engine(cx: &mut TestAppContext) {
-        let f = Fixture::new(Settings::default(), QHD_165, cx);
+        let f = Fixture::with_advanced(Settings::default(), QHD_165, cx);
 
         f.click(level_id(Level::High), cx);
         f.click(codec_id(Codec::Hevc), cx);
         f.click(resolution_id(Resolution::P1080), cx);
         f.click(frame_rate_id(120), cx);
-        // Nothing is written until Save.
-        assert_eq!(f.file(), Quality::default());
-        f.click(SAVE, cx);
 
         let chosen = Quality {
             level: Level::High,
@@ -664,8 +676,8 @@ mod tests {
             ..Quality::default()
         };
         assert_eq!(f.file(), chosen);
-        assert_eq!(f.applied(), [chosen]);
-        assert_eq!(f.shown(SAVE_MESSAGE, cx).as_deref(), Some(SAVED));
+        assert_eq!(f.applied().last(), Some(&chosen), "each as it is made");
+        assert_eq!(f.shown(SAVE_MESSAGE, cx), None);
     }
 
     #[gpui_kit::test]
@@ -675,10 +687,9 @@ mod tests {
             stop_delay_seconds: 42,
             ..Settings::default()
         };
-        let f = Fixture::new(saved.clone(), QHD_165, cx);
+        let f = Fixture::with_advanced(saved.clone(), QHD_165, cx);
 
         f.click(codec_id(Codec::Av1), cx);
-        f.click(SAVE, cx);
 
         let mut expected = saved;
         expected.quality.codec = Codec::Av1;
@@ -687,10 +698,14 @@ mod tests {
 
     #[gpui_kit::test]
     fn a_frame_rate_above_the_screen_s_is_warned_about(cx: &mut TestAppContext) {
-        let f = Fixture::new(Settings::default(), FULL_HD_60, cx);
-        assert_eq!(f.shown(FRAME_RATE_WARNING, cx), None);
-
-        f.click(frame_rate_id(120), cx);
+        let saved = Settings {
+            quality: Quality {
+                frames_per_second: 120,
+                ..Quality::default()
+            },
+            ..Settings::default()
+        };
+        let f = Fixture::with_advanced(saved, FULL_HD_60, cx);
         assert_eq!(
             f.shown(FRAME_RATE_WARNING, cx).as_deref(),
             Some(
@@ -699,17 +714,16 @@ mod tests {
             )
         );
 
-        // It is a warning, not a refusal.
-        f.click(SAVE, cx);
-        assert_eq!(f.file().frames_per_second, 120);
-
+        // It is a warning, not a refusal, and not on offer once another
+        // is chosen.
         f.click(frame_rate_id(30), cx);
         assert_eq!(f.shown(FRAME_RATE_WARNING, cx), None);
+        assert!(!f.offered(frame_rate_id(120), cx));
     }
 
     #[gpui_kit::test]
     fn custom_has_its_own_quality_and_top_bitrate(cx: &mut TestAppContext) {
-        let f = Fixture::new(Settings::default(), QHD_165, cx);
+        let f = Fixture::with_advanced(Settings::default(), QHD_165, cx);
         assert!(!f.offered(CUSTOM_QUALITY, cx));
 
         f.click(level_id(Level::Custom), cx);
@@ -717,7 +731,6 @@ mod tests {
         assert_eq!(f.shown(CUSTOM_TOP, cx).as_deref(), Some("40"));
         f.type_into(CUSTOM_QUALITY, "18", cx);
         f.type_into(CUSTOM_TOP, "75", cx);
-        f.click(SAVE, cx);
 
         let saved = f.file();
         assert_eq!(saved.level, Level::Custom);
@@ -726,12 +739,11 @@ mod tests {
 
     #[gpui_kit::test]
     fn a_custom_number_out_of_range_is_refused_beside_it(cx: &mut TestAppContext) {
-        let f = Fixture::new(Settings::default(), QHD_165, cx);
+        let f = Fixture::with_advanced(Settings::default(), QHD_165, cx);
 
         f.click(level_id(Level::Custom), cx);
         f.type_into(CUSTOM_QUALITY, "5", cx);
         f.type_into(CUSTOM_TOP, "900", cx);
-        f.click(SAVE, cx);
 
         assert_eq!(
             f.shown(CUSTOM_QUALITY_ERROR, cx).as_deref(),
@@ -741,13 +753,17 @@ mod tests {
             f.shown(CUSTOM_TOP_ERROR, cx).as_deref(),
             Some("Enter a whole number of Mbps, from 5 to 200.")
         );
-        assert_eq!(f.file(), Quality::default());
-        assert!(f.applied().is_empty());
+        let file = f.file();
+        assert_eq!((file.custom_quality, file.custom_top_mbps), (22, 40));
+
+        // Nothing here saves until they are right, so they stay in view.
+        f.click(ADVANCED, cx);
+        assert!(f.shown(CUSTOM_TOP_ERROR, cx).is_some());
     }
 
     #[gpui_kit::test]
     fn the_page_says_what_the_choice_comes_to_on_this_screen(cx: &mut TestAppContext) {
-        let f = Fixture::new(Settings::default(), QHD_165, cx);
+        let f = Fixture::with_advanced(Settings::default(), QHD_165, cx);
         // Balanced H.264 at 1440p60: 25 Mbps × 1.5.
         assert_eq!(
             f.shown(SUMMARY, cx).as_deref(),
@@ -773,7 +789,7 @@ mod tests {
     fn with_no_screen_known_every_resolution_is_offered_and_nothing_is_warned(
         cx: &mut TestAppContext,
     ) {
-        let f = Fixture::new(Settings::default(), || None, cx);
+        let f = Fixture::with_advanced(Settings::default(), || None, cx);
 
         for resolution in Resolution::ALL {
             assert!(f.offered(resolution_id(resolution), cx), "{resolution:?}");
@@ -782,27 +798,35 @@ mod tests {
         assert_eq!(f.shown(FRAME_RATE_WARNING, cx), None);
     }
 
+    #[gpui_kit::test]
+    fn what_most_people_never_need_is_shown_when_asked_for_or_in_use(cx: &mut TestAppContext) {
+        let f = Fixture::new(Settings::default(), QHD_165, cx);
+        assert!(!f.offered(codec_id(Codec::H264), cx));
+
+        f.click(ADVANCED, cx);
+        assert!(f.offered(codec_id(Codec::H264), cx));
+
+        f.click(ADVANCED, cx);
+        assert!(!f.offered(codec_id(Codec::H264), cx));
+    }
+
     // HDR recordings (#88).
 
     #[gpui_kit::test]
     fn hdr_is_a_switch_that_is_off_until_chosen(cx: &mut TestAppContext) {
-        let f = Fixture::new(Settings::default(), QHD_165, cx);
+        let f = Fixture::with_advanced(Settings::default(), QHD_165, cx);
         assert!(!f.checked(HDR, cx));
 
         f.click(codec_id(Codec::Hevc), cx);
         f.click(HDR, cx);
         assert!(f.checked(HDR, cx));
-        // Nothing is written until Save.
-        assert!(!f.file().hdr);
-        f.click(SAVE, cx);
-
         let chosen = Quality {
             codec: Codec::Hevc,
             hdr: true,
             ..Quality::default()
         };
         assert_eq!(f.file(), chosen);
-        assert_eq!(f.applied(), [chosen]);
+        assert_eq!(f.applied().last(), Some(&chosen));
     }
 
     #[gpui_kit::test]
@@ -815,7 +839,7 @@ mod tests {
             },
             ..Settings::default()
         };
-        let f = Fixture::new(saved, QHD_165, cx);
+        let f = Fixture::with_advanced(saved, QHD_165, cx);
 
         assert!(f.checked(HDR, cx));
         assert_eq!(f.shown(HDR_WARNING, cx), None);
@@ -823,7 +847,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn hdr_with_h264_says_recordings_are_normal(cx: &mut TestAppContext) {
-        let f = Fixture::new(Settings::default(), QHD_165, cx);
+        let f = Fixture::with_advanced(Settings::default(), QHD_165, cx);
         // H.264 without HDR: nothing to say.
         assert_eq!(f.shown(HDR_WARNING, cx), None);
 
@@ -836,7 +860,6 @@ mod tests {
             )
         );
         // It is a warning, not a refusal.
-        f.click(SAVE, cx);
         assert!(f.file().hdr);
 
         f.click(codec_id(Codec::Hevc), cx);

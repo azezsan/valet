@@ -208,9 +208,11 @@ impl Screen {
 }
 
 /// Whether recording `frames_per_second` records pictures `screen` never
-/// shows, which makes files bigger for nothing.
+/// shows, which makes files bigger for nothing. Windows cuts a screen's rate
+/// down to a whole number, so a 60 Hz screen of 59.94 says 59: one more is
+/// not above it.
 pub fn above_refresh_rate(frames_per_second: u32, screen: Option<Screen>) -> bool {
-    screen.is_some_and(|screen| frames_per_second > screen.refresh)
+    screen.is_some_and(|screen| frames_per_second > screen.refresh + 1)
 }
 
 /// The quality settings.
@@ -499,6 +501,17 @@ mod tests {
         assert!(!above_refresh_rate(144, screen));
         assert!(above_refresh_rate(165, screen));
         assert!(!above_refresh_rate(240, None));
+
+        let cut_down = |refresh| {
+            Some(Screen {
+                width: 1920,
+                height: 1080,
+                refresh,
+            })
+        };
+        assert!(!above_refresh_rate(60, cut_down(59)));
+        assert!(!above_refresh_rate(144, cut_down(143)));
+        assert!(above_refresh_rate(90, cut_down(59)));
     }
 
     #[test]

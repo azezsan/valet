@@ -1,5 +1,5 @@
 //! The editor: one video over the whole window, with a preview of the
-//! edit, its parts in one row, and the tiles that change it.
+//! edit, its parts in one row, and the tools that change it.
 //!
 //! The window holds one [`EditorView`] and draws it above its pages and
 //! the player. It shows nothing until a video is asked for with [`open`],
@@ -19,11 +19,17 @@
 //! - `text` is the Text tile, the chips of the texts under the parts and
 //!   the panel beside the preview.
 //!
-//! What later tickets add goes here: a tile is one entry in the row of
-//! tiles and one `Request`, a track is one more row under the parts, and
-//! a panel is a child beside the preview.
+//! - `look` is what this editor and the picture's share in how they look,
+//!   and `filmstrip` the pictures on the part cards.
+//!
+//! The tools stand in a rail at the left, the open tool's sheet at the
+//! right of the preview, and what cuts the video over its parts. A new
+//! tool is one tile in the rail and one `Request`, a track is one more
+//! row under the parts, and a sheet is a child beside the preview.
 
 mod export;
+mod filmstrip;
+mod look;
 #[cfg(test)]
 mod tests;
 // Drafts (#62).
@@ -58,7 +64,7 @@ use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
-use gpui_kit::component::{ActiveTheme, Disableable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, ClickEvent, Context, ElementId, Entity, EventEmitter, FocusHandle, Global, KeyDownEvent,
@@ -74,6 +80,7 @@ use recorder_render::{Exported, ShownEdit};
 use crate::library::LibraryFiles;
 use crate::player::Playback;
 use crate::settings::SettingsStore;
+use crate::ui;
 use export::Job;
 
 /// Element ids of what the editor shows.
@@ -90,6 +97,8 @@ pub const TIME: &str = "editor-time";
 pub const PARTS: &str = "editor-parts";
 /// The line over the part cards where the playhead is.
 pub const PLAYHEAD: &str = "editor-playhead";
+/// The rail the tools stand in.
+pub const TOOLS: &str = "editor-tools";
 pub const SPLIT: &str = "editor-split";
 pub const DELETE: &str = "editor-delete";
 pub const UNDO: &str = "editor-undo";
@@ -182,6 +191,8 @@ struct Open {
     runs: Vec<edit::pace::Run>,
     /// The places of the chosen parts.
     chosen: BTreeSet<usize>,
+    /// The pictures on the part cards.
+    filmstrip: filmstrip::Filmstrip,
     /// The export being made.
     job: Option<Job>,
     said: Option<Said>,
@@ -355,11 +366,7 @@ impl EditorView {
     fn open(&mut self, video: PathBuf, cx: &mut Context<Self>) {
         self.shut(cx);
         self.opened += 1;
-        let title = video
-            .file_stem()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
+        let title = recorder_core::library::title(&video);
         let (length, error) = match read_length(&video) {
             Ok(length) => (length, None),
             Err(e) => {
@@ -389,6 +396,7 @@ impl EditorView {
             playback: None,
             runs: Vec::new(),
             chosen: BTreeSet::new(),
+            filmstrip: filmstrip::Filmstrip::default(),
             job: None,
             said: None,
         };
@@ -410,6 +418,7 @@ impl EditorView {
         open.keep_draft(&self.files);
         // Dropping the job cancels it.
         drop(open.job);
+        open.filmstrip.close(cx);
         if let Some(playback) = open.playback {
             playback.close(cx);
         }
@@ -819,6 +828,29 @@ impl EditorView {
         }
     }
 
+    /// The tools: one tile for each thing that can be done to the whole
+    /// video or to the chosen parts.
+    fn tools(&self, open: &Open, editable: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
+        // Speed, reverse and hold (#64).
+        let [speed, _] = self.pace_tiles(open, cx);
+        look::rail(TOOLS, cx)
+            .child(speed)
+            // Zoom (#66).
+            .child(self.zoom_tile(open, cx))
+            // Text (#65).
+            .child(self.text_tile(editable, cx))
+            // Sound and joined videos (#70).
+            .child(self.sound_tile(open, cx))
+            // Blur (#69).
+            .child(self.blur_tile(open, cx))
+            // Colours (#68).
+            .child(self.colours_tile(editable, cx))
+            // Transitions (#71).
+            .child(self.transition_tile(open, cx))
+            // Vertical 9:16 (#67).
+            .child(self.vertical_tile(open, cx))
+    }
+
     /// The parts in one row, each as wide as its share of the edit, with
     /// the playhead over them.
     fn parts(&self, open: &Open, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -850,13 +882,21 @@ impl EditorView {
                 .rounded_md()
                 .border_2()
                 .border_color(if chosen { theme.primary } else { theme.border })
-                .bg(if chosen { theme.accent } else { theme.muted })
+                .bg(theme.muted)
                 .cursor_pointer()
-                .p_1()
-                .child(Label::new(text).text_xs())
-                .children(
-                    (!zoomed.is_empty())
-                        .then(|| Label::new(zoomed.trim_start_matches(", ").to_string()).text_xs()),
+                .relative()
+                .children(open.filmstrip.of_part(edit, part, lengths[place] / length))
+                .child(
+                    v_flex()
+                        .relative()
+                        .items_start()
+                        .gap_0p5()
+                        .p_1()
+                        .child(ui::badge(text))
+                        .children(
+                            (!zoomed.is_empty())
+                                .then(|| ui::badge(zoomed.trim_start_matches(", ").to_string())),
+                        ),
                 )
                 .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                     let modifiers = event.modifiers();
@@ -867,7 +907,7 @@ impl EditorView {
         div()
             .relative()
             .w_full()
-            .h(px(64.))
+            .h(px(68.))
             .child(
                 h_flex()
                     .id(PARTS)
@@ -885,7 +925,8 @@ impl EditorView {
                     .bottom_0()
                     .left(relative(at))
                     .w(px(2.))
-                    .bg(theme.danger),
+                    .rounded_full()
+                    .bg(gpui_kit::white()),
             )
     }
 }
@@ -902,6 +943,7 @@ impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_the_clock(window, cx);
         self.follow_the_edit(window, cx);
+        self.follow_the_filmstrip(cx);
         // Colours (#68).
         self.follow_the_colours(window, cx);
         // Sound (#70).
@@ -934,14 +976,17 @@ impl Render for EditorView {
                 .text_color(colour)
         });
         let top_bar = h_flex()
+            .flex_shrink_0()
             .gap_2()
-            .p_2()
+            .px_3()
+            .py_2()
             .items_center()
+            .bg(cx.theme().title_bar)
             .child(
                 Button::new(BACK)
                     .ghost()
                     .icon(IconName::ArrowLeft)
-                    .accessibility_label("Back")
+                    .label("Back")
                     .on_click(cx.listener(|this, _, _, cx| this.leave(cx))),
             )
             .child(
@@ -949,30 +994,47 @@ impl Render for EditorView {
                     .id(TITLE)
                     .flex_1()
                     .min_w_0()
+                    .text_sm()
+                    .font_semibold()
                     .truncate(),
             )
             .children(export_state)
             .child(
                 Button::new(UNDO)
                     .ghost()
-                    .label("Undo")
+                    .icon(IconName::Undo2)
+                    .tooltip("Undo (Ctrl+Z)")
+                    .accessibility_label("Undo")
                     .disabled(!open.history.can_undo())
                     .on_click(ask(Request::Undo)),
             )
             .child(
                 Button::new(REDO)
                     .ghost()
-                    .label("Redo")
+                    .icon(IconName::Redo2)
+                    .tooltip("Redo (Ctrl+Y)")
+                    .accessibility_label("Redo")
                     .disabled(!open.history.can_redo())
                     .on_click(ask(Request::Redo)),
             )
-            .child(
-                Button::new(EXPORT)
-                    .primary()
+            .child({
+                let export = Button::new(EXPORT)
                     .label(export_label)
                     .disabled(!editable)
-                    .on_click(cx.listener(|this, _, window, cx| this.export(window, cx))),
-            );
+                    .on_click(cx.listener(|this, _, window, cx| this.export(window, cx)));
+                match &open.job {
+                    Some(_) => export.icon(IconName::X),
+                    None => export.primary().icon(IconName::Upload),
+                }
+            });
+        // How far the export is, as a line under the top bar.
+        let done = open.job.as_ref().map(|job| job.percent() as f32 / 100.);
+        let progress = div()
+            .flex_shrink_0()
+            .w_full()
+            .h(px(2.))
+            .bg(cx.theme().border)
+            .children(done.map(|done| div().h_full().w(relative(done)).bg(cx.theme().primary)));
 
         let picture = open
             .playback
@@ -996,7 +1058,7 @@ impl Render for EditorView {
             .flex_1()
             .min_h_0()
             .w_full()
-            .rounded_md()
+            .rounded_lg()
             .overflow_hidden()
             .bg(gpui_kit::black())
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -1015,12 +1077,31 @@ impl Render for EditorView {
         // Blur (#69): a box drawn over the picture.
         let preview = self.blur_over(preview, open, cx);
         let preview = div()
+            .relative()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .p_3()
+            .child(preview.min_w_0())
+            // Blur (#69): what to do, while a box can be drawn.
+            .children(self.blur_hint(open, cx).map(|hint| {
+                div()
+                    .absolute()
+                    .top_5()
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(hint)
+            }));
+        let preview = div()
             .flex()
             .flex_row()
             .flex_1()
             .min_h_0()
-            .gap_3()
-            .child(preview.min_w_0())
+            .child(self.tools(open, editable, cx))
+            .child(preview)
             .children(self.zoom_sheet_shown(open, cx))
             // The speed sheet opens beside the picture too (#64).
             .children(self.speed_sheet(open, cx))
@@ -1046,69 +1127,67 @@ impl Render for EditorView {
             time_text(open.position()),
             time_text(edit::time(open.history.edit().length()))
         );
+        let [_, freeze] = self.pace_tiles(open, cx);
+        // What cuts the video, what plays it, and what adds to it.
         let transport = h_flex()
-            .gap_3()
-            .items_center()
-            .child(
-                Button::new(PLAY)
-                    .ghost()
-                    .icon(play_icon)
-                    .accessibility_label(play_name)
-                    .disabled(!editable)
-                    .on_click(ask(Request::PlayOrPause)),
-            )
-            .child(Label::new(time).id(TIME).text_sm().text_color(muted))
-            .child(
-                div()
-                    .flex_1()
-                    .child(Slider::new(&self.seek).accessibility_label("Seek")),
-            );
-
-        // The tiles: one for each thing that can be done to the edit, in
-        // as many rows as the window's width needs.
-        let tiles = h_flex()
             .flex_wrap()
+            .justify_between()
             .gap_2()
             .child(
-                Button::new(SPLIT)
-                    .icon(IconName::Scissors)
-                    .label("Split")
-                    .disabled(!editable)
-                    .on_click(ask(Request::Split)),
+                h_flex()
+                    .flex_1()
+                    .gap_1()
+                    .child(
+                        Button::new(SPLIT)
+                            .ghost()
+                            .icon(IconName::Scissors)
+                            .label("Split")
+                            .tooltip("Cut the video here (S)")
+                            .disabled(!editable)
+                            .on_click(ask(Request::Split)),
+                    )
+                    // Speed, reverse and hold (#64).
+                    .child(freeze)
+                    .child(
+                        Button::new(DELETE)
+                            .ghost()
+                            .icon(IconName::Trash)
+                            .label("Delete")
+                            .tooltip("Take out what is chosen (Delete)")
+                            // One part always remains.
+                            // Blur (#69): or a chosen chip goes.
+                            .disabled(
+                                // A chosen text can always go (#65).
+                                !open.text_is_chosen()
+                                    && open.blur.chosen.is_none()
+                                    && (open.chosen.is_empty()
+                                        || open.chosen.len() >= open.history.edit().parts.len()),
+                            )
+                            .on_click(ask(Request::Delete)),
+                    ),
             )
             .child(
-                Button::new(DELETE)
-                    .icon(IconName::Trash)
-                    .label("Delete")
-                    // One part always remains.
-                    // Blur (#69): or a chosen chip goes.
-                    .disabled(
-                        // A chosen text can always go (#65).
-                        !open.text_is_chosen()
-                            && open.blur.chosen.is_none()
-                            && (open.chosen.is_empty()
-                                || open.chosen.len() >= open.history.edit().parts.len()),
+                h_flex()
+                    .gap_3()
+                    .child(
+                        Button::new(PLAY)
+                            .rounded(px(999.))
+                            .icon(play_icon)
+                            .accessibility_label(play_name)
+                            .disabled(!editable)
+                            .on_click(ask(Request::PlayOrPause)),
                     )
-                    .on_click(ask(Request::Delete)),
+                    .child(Label::new(time).id(TIME).text_sm().text_color(muted)),
             )
-            // Speed, reverse and hold (#64).
-            .children(self.pace_tiles(open, cx))
-            // Zoom (#66).
-            .child(self.zoom_tile(open, cx))
-            // Blur (#69).
-            .child(self.blur_tile(open, cx))
-            .children(self.blur_hint(open, cx))
-            // Colours (#68).
-            .child(self.colours_tile(editable, cx))
-            // Sound and joined videos (#70).
-            .child(self.sound_tile(open, cx))
-            .child(self.add_media(open, cx))
-            // Text (#65).
-            .child(self.text_tile(editable, cx));
-        // Transitions (#71).
-        let tiles = tiles.child(self.transition_tile(open, cx));
-        // Vertical 9:16 (#67).
-        let tiles = tiles.child(self.vertical_tile(open, cx));
+            .child(
+                h_flex()
+                    .flex_1()
+                    .justify_end()
+                    // Sound and joined videos (#70).
+                    .child(self.add_media(open, cx)),
+            );
+        // Over the parts and as wide, so the two line up.
+        let seek = Slider::new(&self.seek).accessibility_label("Seek");
         let timeline = editable.then(|| self.parts(open, cx));
         // Blur (#69): the chips, in rows under the parts. A text's
         // (#65) are among them.
@@ -1134,16 +1213,20 @@ impl Render for EditorView {
             .occlude()
             .bg(cx.theme().background)
             .child(top_bar)
+            .child(progress)
+            .child(preview)
             .child(
                 v_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .gap_3()
+                    .flex_shrink_0()
+                    .gap_2()
                     .px_4()
+                    .pt_2()
                     .pb_4()
-                    .child(preview)
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .bg(cx.theme().title_bar)
                     .child(transport)
-                    .child(tiles)
+                    .child(seek)
                     .children(timeline)
                     .children(chips)
                     .children(sound_chips),

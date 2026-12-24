@@ -33,7 +33,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{ActiveTheme, Disableable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, Bounds, Context, Entity, EventEmitter, FocusHandle, Global, KeyDownEvent, ObjectFit,
@@ -44,7 +44,9 @@ use recorder_core::edit::picture::{PictureEdit, PictureRequest, picture_key_requ
 use recorder_media::Picture;
 use recorder_render::{PictureCanvas, Size};
 
+use super::look;
 use crate::library::LibraryFiles;
+use crate::ui;
 
 /// Element ids of what the picture editor shows.
 pub const EDITOR: &str = "picture-editor";
@@ -188,11 +190,7 @@ impl PictureEditor {
         self.shut(cx);
         self.opened += 1;
         let opened = self.opened;
-        let title = path
-            .file_stem()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
+        let title = recorder_core::library::title(&path);
         let reading = cx.background_spawn({
             let path = path.clone();
             async move { read(&path) }
@@ -444,14 +442,19 @@ impl Render for PictureEditor {
             Label::new(text).id(SAID).text_sm().text_color(colour)
         });
         let top_bar = h_flex()
+            .flex_shrink_0()
             .gap_2()
-            .p_2()
+            .px_3()
+            .py_2()
             .items_center()
+            .bg(cx.theme().title_bar)
+            .border_b_1()
+            .border_color(cx.theme().border)
             .child(
                 Button::new(BACK)
                     .ghost()
                     .icon(IconName::ArrowLeft)
-                    .accessibility_label("Back")
+                    .label("Back")
                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             )
             .child(
@@ -459,26 +462,33 @@ impl Render for PictureEditor {
                     .id(TITLE)
                     .flex_1()
                     .min_w_0()
+                    .text_sm()
+                    .font_semibold()
                     .truncate(),
             )
             .children(said)
             .child(
                 Button::new(UNDO)
                     .ghost()
-                    .label("Undo")
+                    .icon(IconName::Undo2)
+                    .tooltip("Undo (Ctrl+Z)")
+                    .accessibility_label("Undo")
                     .disabled(!open.history.can_undo())
                     .on_click(ask(PictureRequest::Undo)),
             )
             .child(
                 Button::new(REDO)
                     .ghost()
-                    .label("Redo")
+                    .icon(IconName::Redo2)
+                    .tooltip("Redo (Ctrl+Y)")
+                    .accessibility_label("Redo")
                     .disabled(!open.history.can_redo())
                     .on_click(ask(PictureRequest::Redo)),
             )
             .child(
                 Button::new(SAVE)
                     .primary()
+                    .icon(IconName::Check)
                     .label(if open.saving { "Saving…" } else { "Save" })
                     .disabled(!editable || open.saving || !open.history.edit().changes_anything())
                     .on_click(ask(PictureRequest::Save)),
@@ -504,7 +514,7 @@ impl Render for PictureEditor {
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .rounded_md()
+            .rounded_lg()
             .overflow_hidden()
             .bg(gpui_kit::black())
             .child(
@@ -517,11 +527,21 @@ impl Render for PictureEditor {
             .children(picture)
             .children(error);
         let preview = self.tool_over_the_picture(preview, open, cx);
-        let middle = h_flex()
+        let middle = div()
+            .flex()
+            .flex_row()
             .flex_1()
             .min_h_0()
-            .gap_3()
-            .child(preview)
+            .child(self.tiles(editable, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .p_3()
+                    .child(preview),
+            )
             .children(self.tool_panel(open, cx));
 
         v_flex()
@@ -535,16 +555,7 @@ impl Render for PictureEditor {
             .occlude()
             .bg(cx.theme().background)
             .child(top_bar)
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .gap_3()
-                    .px_4()
-                    .pb_4()
-                    .child(middle)
-                    .child(self.tiles(editable, cx)),
-            )
+            .child(middle)
             .into_any_element()
     }
 }

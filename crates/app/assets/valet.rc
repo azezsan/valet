@@ -1,0 +1,3 @@
+// Valet's icon in valet.exe. Its id must be 1: that is the one GPUI puts on
+// the window and so on the taskbar, and the first one Explorer shows.
+1 ICON "valet.ico"

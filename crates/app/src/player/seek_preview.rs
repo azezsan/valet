@@ -109,6 +109,18 @@ impl SeekPreview {
     }
 }
 
+/// Small pictures of one video, for whoever else shows some (the editor's
+/// part cards). One decoder does all of them, one at a time.
+#[derive(Clone, Default)]
+pub struct SmallPictures(Arc<Mutex<Option<Option<Pictures>>>>);
+
+impl SmallPictures {
+    /// The picture `video` shows at `at`. Every call is for the same video.
+    pub fn at(&self, video: &Path, at: Duration) -> Option<Arc<RenderImage>> {
+        decode(&self.0, video, at).map(render_image)
+    }
+}
+
 /// Where the preview's pictures come from.
 enum Pictures {
     Decoded(Box<Decoder>),

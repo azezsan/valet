@@ -1,43 +1,54 @@
-//! The instant replay page: whether the last minutes of play are kept, how
-//! many, whether only while a game is in front, the quick clip and its
-//! length, whether instant replay starts fresh after a save, and whether
-//! it is kept on disk or in memory (#82).
+//! The Clips page: whether instant replay keeps the last minutes of play,
+//! how many, and the quick clip and its length. Under Advanced: whether it
+//! runs only while a game is in front, whether it starts fresh after a
+//! save, and whether it is kept on disk or in memory (#82).
 //!
 //! Nothing here waits for a Save button: a switch or a length is one whole
 //! choice, saved and handed to the engine as it is made. The keys that save
-//! a clip are on the Hotkeys page.
+//! a clip are shown here and changed on the Shortcuts page.
 //!
 //! The module also holds the confirmation ([`Confirmation`]): the line the
 //! window shows for a few seconds when a clip was saved, or was not.
 
 use std::time::Duration;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme, Disableable, StyledExt, v_flex};
+use gpui_kit::component::{ActiveTheme, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, ElementId, Entity, Global, SharedString, Subscription, Window, div};
+use gpui_kit::{
+    AnyElement, App, Context, ElementId, Entity, Global, SharedString, Subscription, Window, div,
+};
 use recorder_core::engine::ClipNews;
+use recorder_core::hotkeys::Action;
 use recorder_core::instant_replay::{LENGTHS, QUICK_LENGTHS};
 use recorder_core::replay_disk::KeptIn;
-use recorder_core::settings::Settings;
+use recorder_core::settings::{InstantReplay, Settings};
 
 use crate::settings::SettingsStore;
+use crate::ui::{self, Banner, Section, Setting, Tone};
 
 /// The page's name in the sidebar.
-pub const PAGE: &str = "Instant replay";
+pub const PAGE: &str = "Clips";
 
 // Element ids.
 pub const ON: &str = "instant-replay-on";
 pub const ONLY_IN_A_GAME: &str = "instant-replay-only-in-a-game";
 pub const QUICK: &str = "instant-replay-quick";
 pub const FRESH_AFTER_SAVE: &str = "instant-replay-fresh-after-save";
+/// Shows and hides what most people never need.
+pub const ADVANCED: &str = "instant-replay-advanced";
 /// Why the last change was not saved.
 pub const ERROR: &str = "instant-replay-error";
 /// The line that says a clip was saved, or why it was not. The window has
 /// none while there is nothing to say.
 pub const CONFIRMATION: &str = "clip-confirmation";
+
+/// The lengths of a clip on offer, in seconds. The core takes more
+/// ([`LENGTHS`]); one chosen before stays on offer.
+const FEW_LENGTHS: [u32; 7] = [30, 60, 120, 300, 600, 900, 1200];
 
 /// How long the confirmation stays.
 pub const CONFIRMATION_STAYS: Duration = Duration::from_secs(5);
@@ -149,6 +160,7 @@ impl Confirmation {
 
 pub struct InstantReplayPage {
     store: Entity<SettingsStore>,
+    advanced_open: bool,
     /// Why the last change was not saved.
     error: Option<SharedString>,
     _settings_changed: Subscription,
@@ -159,6 +171,7 @@ impl InstantReplayPage {
         let _settings_changed = cx.observe(&store, |_, _, cx| cx.notify());
         Self {
             store,
+            advanced_open: false,
             error: None,
             _settings_changed,
         }
@@ -171,166 +184,204 @@ impl InstantReplayPage {
     }
 }
 
+impl InstantReplayPage {
+    /// A switch over one of instant replay's yes-or-no choices.
+    fn switch(
+        &self,
+        id: &'static str,
+        name: &'static str,
+        checked: bool,
+        set: fn(&mut InstantReplay, bool),
+        cx: &Context<Self>,
+    ) -> Switch {
+        Switch::new(id)
+            .accessibility_label(name)
+            .checked(checked)
+            .on_change(cx.listener(move |this, checked: &bool, _, cx| {
+                let checked = *checked;
+                this.change(|settings| set(&mut settings.instant_replay, checked), cx);
+            }))
+    }
+
+    /// The buttons of a choice between lengths.
+    fn lengths(
+        &self,
+        id: fn(u32) -> ElementId,
+        offered: Vec<u32>,
+        chosen: u32,
+        set: fn(&mut InstantReplay, u32),
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        ui::segments(cx).children(offered.into_iter().map(|seconds| {
+            ui::segment(id(seconds), in_words(seconds), seconds == chosen).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.change(|settings| set(&mut settings.instant_replay, seconds), cx);
+                },
+            ))
+        }))
+    }
+
+    /// The key of `action` as key caps, or that it has none.
+    fn key(&self, action: Action, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let key = self.store.read(cx).saved.hotkeys.key(action);
+        match key {
+            Some(key) => ui::keys(&key.to_string(), cx),
+            None => div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child("No shortcut yet"),
+        }
+    }
+
+    fn advanced(&self, chosen: InstantReplay, cx: &Context<Self>) -> Section {
+        let muted = cx.theme().muted_foreground;
+        // On disk (#82).
+        let place = RadioGroup::vertical("instant-replay-kept-in")
+            .gap_3()
+            .selected_index(KeptIn::ALL.iter().position(|&k| k == chosen.kept_in))
+            .children(KeptIn::ALL.iter().map(|&place| {
+                let about = match place {
+                    KeptIn::Disk => {
+                        "Takes no memory from the game, and a clip survives a crash. The file is \
+                         encrypted, and removed when it is no longer used."
+                    }
+                    KeptIn::Memory => "Writes nothing to the disk until you save a clip.",
+                };
+                Radio::new(kept_in(place))
+                    .label(place.label())
+                    .child(div().text_sm().text_color(muted).child(about))
+            }))
+            .on_change(cx.listener(|this, place: &usize, _, cx| {
+                let place = KeptIn::ALL[*place];
+                this.change(|settings| settings.instant_replay.kept_in = place, cx);
+            }));
+        Section::untitled()
+            .row(
+                Setting::new("Only while a game is in front")
+                    .help("Turn this off to be able to clip the desktop too.")
+                    .control(self.switch(
+                        ONLY_IN_A_GAME,
+                        "Only while a game is in front",
+                        chosen.only_in_a_game,
+                        |replay, on| replay.only_in_a_game = on,
+                        cx,
+                    )),
+            )
+            .row(
+                Setting::new("Start fresh after each clip")
+                    .help("Two clips then never show the same moment.")
+                    .control(self.switch(
+                        FRESH_AFTER_SAVE,
+                        "Start fresh after each clip",
+                        chosen.fresh_after_save,
+                        |replay, on| replay.fresh_after_save = on,
+                        cx,
+                    )),
+            )
+            .row(Setting::new("Where the last minutes wait").under(place))
+    }
+}
+
+/// The lengths on offer: a few, and the chosen one when it is another.
+fn offered_lengths(chosen: u32) -> Vec<u32> {
+    let offered = |seconds: &u32| *seconds == chosen || FEW_LENGTHS.contains(seconds);
+    LENGTHS.into_iter().filter(offered).collect()
+}
+
 impl Render for InstantReplayPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let chosen = self.store.read(cx).saved.instant_replay;
-        let muted = cx.theme().muted_foreground;
-        let note = |text: &'static str| div().text_sm().text_color(muted).child(text);
-        let title = |text: &'static str| div().text_sm().font_medium().child(text);
+        let error = self
+            .error
+            .clone()
+            .map(|message| Banner::new(Tone::Problem, Label::new(message).id(ERROR)));
 
-        let on = v_flex()
-            .gap_1()
-            .child(
-                Switch::new(ON)
-                    .label("Keep the last minutes of play")
-                    .checked(chosen.on)
-                    .on_change(cx.listener(|this, checked: &bool, _, cx| {
-                        let checked = *checked;
-                        this.change(|settings| settings.instant_replay.on = checked, cx);
-                    })),
+        let on = Section::untitled()
+            .row(
+                Setting::new("Instant replay")
+                    .help(
+                        "Valet always remembers the last minutes of your game. When something \
+                         great happens, save them as a clip.",
+                    )
+                    .icon(IconName::RotateCcwClock)
+                    .control(self.switch(
+                        ON,
+                        "Instant replay",
+                        chosen.on,
+                        |replay, on| replay.on = on,
+                        cx,
+                    )),
             )
-            .child(note(
-                "They are kept until the save key writes them as a clip in the game's folder.",
-            ));
+            .rows(chosen.on.then(|| {
+                Setting::new("Save a clip")
+                    .help("Press this in the game, right after the moment.")
+                    .control(self.key(Action::SaveClip, cx))
+            }))
+            .rows(chosen.on.then(|| {
+                Setting::new("Length of a clip").under(self.lengths(
+                    length,
+                    offered_lengths(chosen.seconds),
+                    chosen.seconds,
+                    |replay, seconds| replay.seconds = seconds,
+                    cx,
+                ))
+            }));
 
-        let kept = v_flex().gap_2().child(title("Keep the last")).child(
-            RadioGroup::horizontal("instant-replay-length")
-                .gap_x_4()
-                .gap_y_2()
-                .disabled(!chosen.on)
-                .selected_index(LENGTHS.iter().position(|&s| s == chosen.seconds))
-                .children(
-                    LENGTHS
-                        .iter()
-                        .map(|&seconds| Radio::new(length(seconds)).label(in_words(seconds))),
-                )
-                .on_change(cx.listener(|this, place: &usize, _, cx| {
-                    let seconds = LENGTHS[*place];
-                    this.change(|settings| settings.instant_replay.seconds = seconds, cx);
-                })),
-        );
-
-        let only_in_a_game = v_flex()
-            .gap_1()
-            .child(
-                Switch::new(ONLY_IN_A_GAME)
-                    .label("Only while a game is in front")
-                    .checked(chosen.only_in_a_game)
-                    .disabled(!chosen.on)
-                    .on_change(cx.listener(|this, checked: &bool, _, cx| {
-                        let checked = *checked;
-                        this.change(
-                            |settings| settings.instant_replay.only_in_a_game = checked,
-                            cx,
-                        );
-                    })),
+        let quick = Section::untitled()
+            .row(
+                Setting::new("Quick clip")
+                    .help("A second shortcut that saves only the last seconds.")
+                    .icon(IconName::Zap)
+                    .control(self.switch(
+                        QUICK,
+                        "Quick clip",
+                        chosen.quick,
+                        |replay, on| replay.quick = on,
+                        cx,
+                    )),
             )
-            .child(note(
-                "Instant replay stops a little after the game leaves the front. Off, the desktop \
-                 is kept too.",
-            ));
+            .rows(chosen.quick.then(|| {
+                Setting::new("Save a quick clip").control(self.key(Action::QuickClip, cx))
+            }))
+            .rows(chosen.quick.then(|| {
+                Setting::new("Length of a quick clip").under(self.lengths(
+                    quick_length,
+                    QUICK_LENGTHS.to_vec(),
+                    chosen.quick_seconds,
+                    |replay, seconds| replay.quick_seconds = seconds,
+                    cx,
+                ))
+            }));
 
-        let quick = v_flex()
+        let advanced = v_flex()
             .gap_2()
+            .items_start()
             .child(
-                Switch::new(QUICK)
-                    .label("Quick clip: a shorter save on its own key")
-                    .checked(chosen.quick)
-                    .disabled(!chosen.on)
-                    .on_change(cx.listener(|this, checked: &bool, _, cx| {
-                        let checked = *checked;
-                        this.change(|settings| settings.instant_replay.quick = checked, cx);
-                    })),
+                ui::advanced(ADVANCED, self.advanced_open, cx).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.advanced_open = !this.advanced_open;
+                        cx.notify();
+                    },
+                )),
             )
-            .when(chosen.quick, |section| {
-                section.child(
-                    RadioGroup::horizontal("instant-replay-quick-length")
-                        .gap_x_4()
-                        .gap_y_2()
-                        .disabled(!chosen.on)
-                        .selected_index(
-                            QUICK_LENGTHS
-                                .iter()
-                                .position(|&s| s == chosen.quick_seconds),
-                        )
-                        .children(QUICK_LENGTHS.iter().map(|&seconds| {
-                            Radio::new(quick_length(seconds)).label(in_words(seconds))
-                        }))
-                        .on_change(cx.listener(|this, place: &usize, _, cx| {
-                            let seconds = QUICK_LENGTHS[*place];
-                            this.change(
-                                |settings| settings.instant_replay.quick_seconds = seconds,
-                                cx,
-                            );
-                        })),
-                )
+            .when(self.advanced_open, |part| {
+                part.child(self.advanced(chosen, cx))
             });
 
-        let fresh = v_flex()
-            .gap_1()
-            .child(
-                Switch::new(FRESH_AFTER_SAVE)
-                    .label("Start fresh after each save")
-                    .checked(chosen.fresh_after_save)
-                    .disabled(!chosen.on)
-                    .on_change(cx.listener(|this, checked: &bool, _, cx| {
-                        let checked = *checked;
-                        this.change(
-                            |settings| settings.instant_replay.fresh_after_save = checked,
-                            cx,
-                        );
-                    })),
-            )
-            .child(note("Two clips then never show the same moment."));
-
-        // On disk (#82).
-        let where_kept = v_flex()
-            .gap_2()
-            .child(title("Keep them"))
-            .child(
-                RadioGroup::horizontal("instant-replay-kept-in")
-                    .gap_x_4()
-                    .gap_y_2()
-                    .disabled(!chosen.on)
-                    .selected_index(KeptIn::ALL.iter().position(|&k| k == chosen.kept_in))
-                    .children(
-                        KeptIn::ALL
-                            .iter()
-                            .map(|&place| Radio::new(kept_in(place)).label(place.label())),
-                    )
-                    .on_change(cx.listener(|this, place: &usize, _, cx| {
-                        let place = KeptIn::ALL[*place];
-                        this.change(|settings| settings.instant_replay.kept_in = place, cx);
-                    })),
-            )
-            .child(note(
-                "On disk they take no memory from the game: one file outside the recordings \
-                 folder, encrypted so that only your Windows account can read it, and removed \
-                 when it is no longer used. A clip is recovered from it after a crash. If the \
-                 file cannot be used they are kept in memory instead.",
-            ));
-
-        div()
-            .id("instant-replay")
-            .size_full()
-            .overflow_y_scroll()
-            .child(
-                v_flex()
-                    .gap_5()
-                    .p_6()
-                    .child(on)
-                    .child(kept)
-                    .child(only_in_a_game)
-                    .child(quick)
-                    .child(fresh)
-                    .child(where_kept)
-                    .children(self.error.clone().map(|message| {
-                        Label::new(message)
-                            .id(ERROR)
-                            .text_sm()
-                            .text_color(cx.theme().danger)
-                    })),
-            )
+        let mut parts: Vec<AnyElement> = Vec::new();
+        parts.extend(error.map(IntoElement::into_any_element));
+        parts.push(on.into_any_element());
+        if chosen.on {
+            parts.push(quick.into_any_element());
+            parts.push(advanced.into_any_element());
+        }
+        ui::page(
+            "instant-replay",
+            PAGE,
+            "Save the best moments after they happened.",
+            cx,
+            parts,
+        )
     }
 }
 
@@ -341,11 +392,10 @@ mod tests {
     use std::sync::mpsc::{self, Receiver};
 
     use async_channel::Sender;
-    use gpui_kit::TestAppContext;
     use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{TestAppContext, px, size};
     use recorder_core::engine::Status;
     use recorder_core::report::ReportSource;
-    use recorder_core::settings::InstantReplay;
 
     use super::*;
     use crate::app::{self, AppEvent};
@@ -367,6 +417,8 @@ mod tests {
         /// With the instant replay page forward.
         fn new(saved: Settings, cx: &mut TestAppContext) -> Self {
             let fixture = Self::on_the_first_page(saved, cx);
+            // Tall enough for the whole page to be in view.
+            cx.simulate_window_resize(cx.windows()[0], size(px(1280.), px(1600.)));
             app::tests::open_page(PAGE, cx);
             fixture
         }
@@ -463,6 +515,8 @@ mod tests {
     fn the_page_opens_on_the_defaults(cx: &mut TestAppContext) {
         let f = Fixture::new(Settings::default(), cx);
 
+        app::tests::click(ADVANCED, cx);
+
         assert!(f.checked(ON, cx));
         assert!(f.checked(length(300), cx), "five minutes are kept");
         assert!(!f.checked(length(60), cx));
@@ -502,8 +556,32 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_length_chosen_before_stays_on_offer(cx: &mut TestAppContext) {
+        let mut saved = Settings::default();
+        saved.instant_replay.seconds = 420;
+        let f = Fixture::new(saved, cx);
+        assert!(f.checked(length(420), cx));
+
+        app::tests::click(length(60), cx);
+
+        assert_eq!(f.file().seconds, 60);
+        assert!(!has(length(420), cx), "it is not one of the few");
+    }
+
+    /// Whether the element `id` is there.
+    fn has(id: ElementId, cx: &mut TestAppContext) -> bool {
+        let window = cx.windows()[0];
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find(id).is_some()
+        })
+        .unwrap()
+    }
+
+    #[gpui_kit::test]
     fn keeping_the_desktop_too_and_starting_fresh_are_saved(cx: &mut TestAppContext) {
         let f = Fixture::new(Settings::default(), cx);
+        app::tests::click(ADVANCED, cx);
 
         app::tests::click(ONLY_IN_A_GAME, cx);
         app::tests::click(FRESH_AFTER_SAVE, cx);
@@ -519,14 +597,7 @@ mod tests {
     #[gpui_kit::test]
     fn the_quick_clip_shows_its_lengths_once_it_is_on(cx: &mut TestAppContext) {
         let f = Fixture::new(Settings::default(), cx);
-        let has_lengths = |cx: &mut TestAppContext| {
-            let window = cx.windows()[0];
-            cx.update_window(window, |_, window, cx| {
-                window.render_frame(cx);
-                window.try_find(quick_length(30)).is_some()
-            })
-            .unwrap()
-        };
+        let has_lengths = |cx: &mut TestAppContext| has(quick_length(30), cx);
         assert!(!has_lengths(cx));
 
         app::tests::click(QUICK, cx);
@@ -646,6 +717,7 @@ mod tests {
     #[gpui_kit::test]
     fn instant_replay_is_kept_on_disk_until_memory_is_chosen(cx: &mut TestAppContext) {
         let f = Fixture::new(Settings::default(), cx);
+        app::tests::click(ADVANCED, cx);
         assert!(f.checked(kept_in(KeptIn::Disk), cx));
         assert!(!f.checked(kept_in(KeptIn::Memory), cx));
 

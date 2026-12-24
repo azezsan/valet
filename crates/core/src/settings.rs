@@ -93,7 +93,7 @@ pub struct Settings {
     /// while the full screen is recorded, for switching back.
     pub chosen_apps: Vec<String>,
 
-    /// The key of every action. Changed on the Hotkeys page, one key at a
+    /// The key of every action. Changed on the Shortcuts page, one key at a
     /// time, and not part of the settings page's draft. Only the new app
     /// has hotkeys, so the Tauri window's types leave it out.
     #[specta(skip)]
@@ -513,7 +513,7 @@ pub struct Draft {
     pub free_up_space: bool,
 }
 
-/// The quality settings as the Quality page's controls hold them.
+/// The quality settings as the Recording page's controls hold them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QualityDraft {
     pub level: Level,
@@ -653,7 +653,7 @@ impl Draft {
             // they are flipped, and games are listed as they are seen.
             record_play_sessions: saved.record_play_sessions,
             games: saved.games.clone(),
-            // Not part of the draft either: the Capture page saves these
+            // Not part of the draft either: the Recording page saves these
             // as they are changed.
             capture_mode: saved.capture_mode,
             chosen_apps: saved.chosen_apps.clone(),
@@ -670,7 +670,7 @@ impl Draft {
 
             // Not the draft's: see the field.
             controller_buttons: saved.controller_buttons.clone(),
-            // Not the draft's either: the Instant replay page saves it as
+            // Not the draft's either: the Clips page saves it as
             // it is changed.
             instant_replay: saved.instant_replay,
         }

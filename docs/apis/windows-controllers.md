@@ -20,7 +20,7 @@ The call is XInput's, documented by Microsoft ([XInputGetState](https://learn.mi
 
 ## What the owner's check (#90) must show
 
-1. On the Hotkeys page, clicking the "On a controller" box of an action, pressing LB+RB together and letting go shows "LB+RB" in the box. While the box waits, pressing a combination another action has does not do that action.
+1. On the Shortcuts page, clicking the "On a controller" box of an action, pressing LB+RB together and letting go shows "LB+RB" in the box. While the box waits, pressing a combination another action has does not do that action.
 2. Over a full-screen game, LB+RB then does the action, once per press, and holding it for two seconds still does it once.
 3. The same with the game in front and the app's window closed to the tray: Microsoft's pages do not say that XInput answers a program that is not in front. It is believed to (a game stops listening by itself, with `XInputEnable`), and this is the check of it.
 4. With two controllers, LB on one and RB on the other does nothing.

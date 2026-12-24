@@ -51,7 +51,7 @@
 //!   recorded one step lighter from its next start. The recording that
 //!   fell behind goes on as it began, so nothing of it is lost, and it
 //!   leads to one step at most. Other games are recorded as chosen.
-//! - Nothing is said on the Status page about a step. The user is told
+//! - Nothing is said at the top of the window about a step. The user is told
 //!   when a game falls behind and no step is left, or the last one did not
 //!   help. That holds until a recording does not fall behind.
 //! - A step that has the processor encode is not the fallback notice's
@@ -860,7 +860,7 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
         self.save_memory();
     }
 
-    /// What is wrong with recording now, for the Status page. This is where
+    /// What is wrong with recording now, for the banner at the top of the window. This is where
     /// the built-in recorder lists a notice (`notices`).
     pub fn notices(&self) -> Vec<notices::Notice> {
         use notices::Notice;
@@ -3136,7 +3136,7 @@ mod tests {
                  picture for two seconds (notepad.exe)."
             )
         );
-        // The Status page is given the same sentence.
+        // The window's banner is given the same sentence.
         assert_eq!(notices(&f), [f.recorder.capture_notice().unwrap()]);
 
         // The app has a picture again.
@@ -4716,7 +4716,7 @@ mod tests {
     fn h264_with_hdr_on_records_normally_and_says_so() {
         let mut f = hdr_fixture(Codec::H264, true);
         let said = "HDR is on, and recordings are made without it: H.264 cannot hold HDR. \
-                    Choose HEVC or AV1 on the Quality page.";
+                    Choose HEVC or AV1 under Advanced on the Recording page.";
         // Said as soon as it is chosen.
         assert_eq!(notices(&f), [said]);
 

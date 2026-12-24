@@ -4,11 +4,12 @@ What the new app (`crates/app`) relies on to draw its window and sit in the tray
 
 ## Versions
 
-| Crate       | Version   | Licence           | From                                                        |
-| ----------- | --------- | ----------------- | ----------------------------------------------------------- |
-| `gpui-kit`  | `=0.13.0` | Apache-2.0        | `longbridge/gpui-kit`, released weekly                      |
-| `gpui-pre`  | `=0.3.16` | Apache-2.0        | a snapshot of Zed's GPUI (`zed@344bcda`), pinned by the Kit |
-| `tray-icon` | `0.25`    | MIT OR Apache-2.0 | `tauri-apps/tray-icon`                                      |
+| Crate            | Version   | Licence           | From                                                             |
+| ---------------- | --------- | ----------------- | ---------------------------------------------------------------- |
+| `gpui-kit`       | `=0.13.0` | Apache-2.0        | `longbridge/gpui-kit`, released weekly                           |
+| `gpui-pre`       | `=0.3.16` | Apache-2.0        | a snapshot of Zed's GPUI (`zed@344bcda`), pinned by the Kit      |
+| `gpui-pre-apple` | `=0.3.16` | Apache-2.0        | the same snapshot; for the pictures of the window, on macOS only |
+| `tray-icon`      | `0.25`    | MIT OR Apache-2.0 | `tauri-apps/tray-icon`                                           |
 
 GPUI needs Rust 1.100 or later. `rust-toolchain.toml` sets it for the whole workspace.
 
@@ -26,7 +27,7 @@ So the app depends on `gpui-kit = "=0.13.0"` alone. The Kit pins its GPUI to an 
 
 ## What the project relies on
 
-- **`gpui_kit::application()`** picks the platform. `.with_assets(gpui_kit::assets::Assets)` supplies the icons controls draw. `gpui_kit::init(cx)` must run before a window opens.
+- **`gpui_kit::application()`** picks the platform. `.with_assets(…)` supplies the icons. `gpui_kit::init(cx)` must run before a window opens.
 - **`QuitMode::Explicit`** keeps the app running with no window. Without it, closing the last window quits on Windows.
 - **Closing a window removes it.** Nothing is drawn while no window exists. `App::on_window_closed` reports it.
 - **`gpui_kit::open_window` is asynchronous.** It returns a task, and the window exists on a later turn of the event loop. A second request made before then would open a second window unless the app remembers that one is on its way.
@@ -40,6 +41,10 @@ So the app depends on `gpui-kit = "=0.13.0"` alone. The Kit pins its GPUI to an 
 - **A drag is followed with the window's mouse events.** `canvas` records where an element was drawn, and `Window::on_mouse_event` registered while it is painted hears moves and releases wherever the pointer goes. The share panel's trim strip works this way; an element's own `on_mouse_move` stops when the pointer leaves it.
 - **A plain button's selected look is not told to assistive technology,** so a test cannot read it either. A choice of one among several is wrapped in an element with a role and `aria_selected`.
 - **A page scrolls its own content.** The window gives a page the space beside the sidebar and no scrolling, so a page can keep a part of itself, such as a save button, in view.
+- **The window draws its own title bar** with the Kit's `TitleBar`: `TitlebarOptions::appears_transparent` hides the system's, and `app_owns_titlebar_drag` leaves moving the window to it. On Windows it also draws the minimize, maximize and close buttons; on macOS the system's stay. Everything that opens over the pages lies under it, so the window can always be moved and closed.
+- **The window's icon** is the exe's icon resource with the id 1, which GPUI loads by itself on Windows (`crates/app/assets/valet.rc`, `crates/app/build.rs`). Without one the taskbar shows a blank window.
+- **The look is one dark theme,** set once at start (`ui::init` in `crates/app/src/ui.rs`) by changing the Kit's `Theme`. Pages are built from the pieces in that file.
+- **`gpui_kit::assets::AllAssets`** holds every icon. The default `Assets` holds only those the Kit's own controls draw, and an icon that is not in it is a blank space with no error.
 - **`Window::activate_window`** and `App::activate(true)` bring a window to the front.
 - **On Windows GPUI embeds an app manifest** into the binary (per-monitor DPI, common controls 6). Its build script needs a resource compiler to do so. macOS has none by default, so the app crate cannot be checked for the Windows target from macOS.
 - **A release build for Windows compiles shaders with `fxc.exe`,** from the Windows SDK. GitHub's Windows runners have it.
@@ -112,13 +117,21 @@ What the player (`crates/app/src/player/mod.rs`) leans on:
 - `window.within("id")` narrows `find` and `click` to one element's children. `Label`s given a number as their id are found by that number inside it.
 - A Kit `Label` reports its text as the snapshot's `value()`. Plain text in a `div` is not reported at all, so text a test must read goes in a `Label` with an `.id(...)`.
 - A plain GPUI element is found by a test only if it has an `.id(...)` and ends with `.test_support()` (`gpui_kit::base::TestSupportExt`), which does nothing outside tests. Kit controls do this themselves.
-- A page is reached by its name in the sidebar: `window.within(PAGES).find_by_label(name)` finds the Kit `SidebarMenuItem`, and a pointer press and release at the middle of its bounds clicks it (`window::testing::open_page`). `find_by_label` matches the accessibility name, which for a sidebar item, a `Button` and a popup menu's entry is its label.
+- A page is reached by its name in the sidebar: `window.within(PAGES).find_by_label(name)` finds the sidebar's entry, and a pointer press and release at the middle of its bounds clicks it (`window::testing::open_page`). `find_by_label` matches the accessibility name, which for a sidebar item, a `Button` and a popup menu's entry is its label.
 - A Kit `Button`'s text is the snapshot's `label()`, not its `value()`.
 - `window.scroll(id, delta, cx)` needs an observed element. A virtual list's own id is only a scope: scroll one of its rows' elements.
 - **A task must not be woken from a thread the test does not run.** The test scheduler panics with "Your test is not deterministic" when, say, a watcher's thread sends into a channel a spawned task is waiting on. Such a thread sets a flag instead, and the view looks at it on a GPUI timer (`cx.background_executor().timer`), which tests move with `cx.executor().advance_clock`. Work started with `cx.background_spawn` is run by the test itself and is fine.
 - The test clock knows nothing of other threads. A test that waits for one (the video decoder) draws, sleeps for real, and draws again.
 
 Not covered by these tests: pixels, the real platform window, the tray.
+
+## Pictures of the window
+
+`pnpm app:pictures <recordings> <pictures> [names...]` draws the real app over a folder of recordings and saves a picture of each page, panel and editor sheet (`crates/app/src/pictures.rs`). It is for a person to look at after a change to the look, and checks nothing. macOS only:
+
+- `HeadlessAppContext::with_platform` with `current_headless_renderer` draws on the graphics card with no window on the screen.
+- The real fonts come from `gpui-pre-apple`, a dev-dependency on macOS alone. It is the crate the Kit's GPUI uses, pinned to the same version, so it moves with the Kit.
+- What only Windows draws is not in the pictures: the title bar's buttons and Windows's own font.
 
 ## Tray
 

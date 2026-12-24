@@ -19,6 +19,7 @@ use recorder_core::posting::accounts::Account;
 use recorder_core::site_browser::sites;
 
 use crate::posting::{Posting, posting};
+use crate::ui::{self, Banner, Section, Tone};
 
 /// The page's name in the sidebar.
 pub const PAGE: &str = "Accounts";
@@ -28,9 +29,8 @@ pub const SIGN_OUT_OF_ALL: &str = "accounts-sign-out-of-all";
 /// Why the last sign-out or sign-in did not work.
 pub const ERROR: &str = "accounts-error";
 
-pub const HELP: &str = "You sign in on each site's own page, in a window of this app. The app \
-                        never sees your password. Signing out deletes everything the site kept \
-                        on this PC.";
+pub const HELP: &str = "You sign in on each site's own page. Valet never sees your password, \
+                        and signing out deletes everything the site kept on this PC.";
 
 /// The state of the site with this name: `Connected`, `Not connected`.
 pub fn state_id(site: &str) -> ElementId {
@@ -93,47 +93,51 @@ impl Render for AccountsPage {
                 })
             };
             h_flex()
+                .w_full()
                 .gap_3()
-                .p_3()
-                .items_center()
-                .rounded_md()
-                .border_1()
-                .border_color(cx.theme().border)
-                .child(div().w_24().font_medium().child(listed.label))
                 .child(
-                    Label::new(account.label())
-                        .id(state_id(listed.name))
+                    v_flex()
                         .flex_1()
-                        .text_sm()
-                        .text_color(colour),
+                        .min_w_0()
+                        .gap_0p5()
+                        .child(div().text_sm().font_medium().child(listed.label))
+                        .child(
+                            Label::new(account.label())
+                                .id(state_id(listed.name))
+                                .text_sm()
+                                .text_color(colour),
+                        ),
                 )
                 .child(button.disabled(!free || account == Account::Checking))
         });
+        let sites = Section::untitled().rows(rows);
 
-        let sign_out_of_all = {
+        let sign_out_of_all = any_signed_in.then(|| {
             let posting = self.posting.clone();
-            Button::new(SIGN_OUT_OF_ALL)
+            let button = Button::new(SIGN_OUT_OF_ALL)
                 .small()
+                .ghost()
                 .label("Sign out of all accounts")
-                .disabled(!any_signed_in)
                 .on_click(move |_, _, cx| {
                     posting.update(cx, |posting, cx| posting.sign_out_of_all(cx));
-                })
-        };
-
-        div().id("accounts").size_full().overflow_y_scroll().child(
-            v_flex()
-                .gap_4()
-                .p_6()
-                .child(div().text_sm().text_color(muted).child(HELP))
-                .child(v_flex().gap_2().children(rows))
-                .child(h_flex().child(sign_out_of_all))
-                .children(error.map(|error| {
-                    Label::new(error)
-                        .id(ERROR)
-                        .text_sm()
-                        .text_color(cx.theme().danger)
-                })),
+                });
+            h_flex().child(button).into_any_element()
+        });
+        let error = error.map(|error| {
+            Banner::new(Tone::Problem, Label::new(error).id(ERROR)).into_any_element()
+        });
+        let help = div().px_1().text_sm().text_color(muted).child(HELP);
+        ui::page(
+            "accounts",
+            PAGE,
+            "Sign in once, and post your clips straight from Valet.",
+            cx,
+            error
+                .into_iter()
+                .chain([sites.into_any_element()])
+                .chain(sign_out_of_all)
+                .chain([help.into_any_element()])
+                .collect(),
         )
     }
 }

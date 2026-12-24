@@ -9,11 +9,12 @@
 //! The post itself is `crate::posting`'s: it goes on when the panel
 //! closes, and a line across the bottom of the panel follows it.
 
+use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{ActiveTheme, Disableable, Selectable, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, ElementId, Entity, Focusable, Window, div};
 use recorder_core::posting::{caption, copy, everywhere};
@@ -23,6 +24,7 @@ use recorder_media::Codec;
 use super::{Drag, ShareView};
 use crate::posting::line::{self, PostLine};
 use crate::posting::{self, Order, posting};
+use crate::ui;
 
 /// The box the caption and hashtags are written in.
 pub const CAPTION: &str = "share-caption";
@@ -268,13 +270,9 @@ impl ShareView {
                     .aria_selected(is_chosen)
                     .test_support()
                     .child(
-                        Button::new(("share-site-button", place))
-                            .small()
-                            .label(listed.label)
-                            .selected(is_chosen)
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.choose_site(listed, cx)),
-                            ),
+                        ui::choice(("share-site-button", place), listed.label, is_chosen).on_click(
+                            cx.listener(move |this, _, _, cx| this.choose_site(listed, cx)),
+                        ),
                     )
             });
         // #57: Everywhere, after the sites it stands for.
@@ -287,13 +285,9 @@ impl ShareView {
                 .aria_selected(is_chosen)
                 .test_support()
                 .child(
-                    Button::new("share-site-everywhere-button")
-                        .small()
-                        .label("Everywhere")
-                        .selected(is_chosen)
-                        .on_click(
-                            cx.listener(|this, _, _, cx| this.choose_tile(Chosen::Everywhere, cx)),
-                        ),
+                    ui::choice("share-site-everywhere-button", "Everywhere", is_chosen).on_click(
+                        cx.listener(|this, _, _, cx| this.choose_tile(Chosen::Everywhere, cx)),
+                    ),
                 )
         };
         // #58: a temporary link has no caption.
@@ -306,7 +300,7 @@ impl ShareView {
                         .text_xs()
                         .text_color(cx.theme().muted_foreground),
                 )
-                .child(Input::new(caption).id(CAPTION).small())
+                .child(Input::new(caption).id(CAPTION))
         });
         let note = chosen.map(|chosen| {
             if for_link {
@@ -332,15 +326,10 @@ impl ShareView {
             Some(Chosen::Everywhere) => "Post everywhere".to_string(),
             None => CHOOSE_WHERE.to_string(),
         };
-        v_flex()
-            .gap_2()
-            .p_3()
-            .rounded_md()
-            .border_1()
-            .border_color(cx.theme().border)
+        super::tile(IconName::Send, "Post it", cx)
             .child(
                 h_flex()
-                    .gap_1()
+                    .gap_2()
                     .flex_wrap()
                     .children(tiles)
                     // #57: Everywhere, after the sites it stands for.

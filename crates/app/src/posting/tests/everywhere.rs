@@ -336,6 +336,11 @@ fn one_video_with_one_caption_is_posted_to_all_three_with_a_row_each(cx: &mut Te
     let video = f.put_video("Deadlock/a.mp4", 2);
     let sites = Sites::start(&mut f, cx);
     share_everywhere(&video, cx);
+    // Tall enough for Post to be in view over the rows of the sites.
+    cx.simulate_window_resize(
+        cx.windows()[0],
+        gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(1100.)),
+    );
     type_into(CAPTION, "gg wp #Deadlock #clips", cx);
 
     click(POST, cx);

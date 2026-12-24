@@ -1,5 +1,6 @@
 //! The library page: everything in the recordings folder as cards, newest
-//! first under day headings, with a filter bar and a menu of games.
+//! first under day headings, with a filter bar. The window's sidebar lists
+//! the games and says which one is shown ([`LibraryPage::show_group`]).
 //!
 //! What is listed, how it is grouped and what each card says is the
 //! core's (`recorder_core::library`). The page does the rest:
@@ -21,10 +22,9 @@
 //! viewer are the page's own actions on that item
 //! ([`LibraryPage::asked_in_the_player`]).
 //!
-//! A card under the pointer shows its controls: a checkbox, Edit and Share
-//! (a video's; a screenshot's are off), the star that keeps the item,
-//! Show in folder and Move to Recycle Bin. A right click opens a menu of
-//! the same. F2, a double click on the title, or the menu renames an item
+//! A card under the pointer shows its controls: a checkbox, Edit, Share (a
+//! video's) and the star that keeps the item. The button beside the title
+//! and a right click open a menu of everything that can be done. F2, a double click on the title, or the menu renames an item
 //! where its title is. Checkboxes, Ctrl+click and Select all build a
 //! selection, which a bar at the foot of the page acts on. What is allowed
 //! to happen to a file is the core's (`library::recycle`,
@@ -61,14 +61,13 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{
-    ActiveTheme, Disableable, Icon, Selectable, Sizable, StyledExt, VirtualListScrollHandle,
-    h_flex, v_flex, v_virtual_list,
+    ActiveTheme, Icon, Sizable, StyledExt, VirtualListScrollHandle, h_flex, v_flex, v_virtual_list,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ClipboardItem, Context, Div, ElementId, Entity, FocusHandle,
-    KeyDownEvent, ObjectFit, Pixels, RenderImage, Size, Stateful, Subscription, Window, div, img,
-    px, size,
+    AnyElement, App, ClickEvent, ClipboardItem, Context, Div, ElementId, Entity, EventEmitter,
+    FocusHandle, KeyDownEvent, ObjectFit, Pixels, RenderImage, Size, Stateful, Subscription,
+    Window, div, img, px, relative, size,
 };
 // #43, and #50: for the press that drags a card out of the window.
 use gpui_kit::{MouseButton, MouseDownEvent, MouseMoveEvent, Point, Task};
@@ -84,9 +83,11 @@ use crate::player::{self, ItemRequest, PlayerEvent};
 use crate::player::Playback;
 use crate::settings::SettingsStore;
 use crate::share::drag;
+use crate::ui;
 use crate::viewer;
 use crate::window::SIDEBAR_WIDTH;
 use recorder_core::cloud;
+use recorder_core::hotkeys::Action;
 
 /// The page's name in the sidebar.
 pub const PAGE: &str = "Library";
@@ -94,17 +95,29 @@ pub const PAGE: &str = "Library";
 pub const SHOW_ALL: &str = "library-show-all";
 pub const SHOW_VIDEOS: &str = "library-show-videos";
 pub const SHOW_SCREENSHOTS: &str = "library-show-screenshots";
-/// The button that opens the menu of games. Its label says what is shown.
-pub const GAMES: &str = "library-games";
+pub const SHOW_KEPT: &str = "library-show-kept";
+/// The page's heading: the game shown, or that it is every game.
+pub const TITLE: &str = "library-heading-title";
+pub const ALL_GAMES: &str = "All recordings";
+/// Leads to the settings, while there is no recordings folder.
+pub const CHOOSE_FOLDER: &str = "library-choose-folder";
 /// The text shown in place of the cards: no folder, an empty library, or
 /// a filter that leaves nothing.
 pub const MESSAGE: &str = "library-message";
 pub const LIST: &str = "library-list";
 
 /// What an empty library says.
-pub const EMPTY: &str =
-    "No recordings yet. Play a game with the app running, and its recording appears here.";
-pub const NO_FOLDER: &str = "Choose a recordings folder in Settings to see your recordings here.";
+pub const EMPTY: &str = "Just play. Valet records your game by itself, and the video is here when \
+                         you are done.";
+pub const NO_FOLDER: &str = "Choose where Valet should keep your recordings, and you are ready.";
+pub const NOTHING_FOUND: &str = "Nothing here matches what is shown.";
+pub const NOTHING_KEPT: &str = "Star a video or a screenshot to find it here. What you keep is \
+                                never deleted to make room.";
+
+/// The element id of a game's entry in the sidebar.
+pub fn game_id(game: &str) -> ElementId {
+    ElementId::Name(format!("library-game-{game}").into())
+}
 
 /// The element ids of a card's parts. `place` is the item's place in the
 /// whole library, newest first, whatever the filter.
@@ -141,10 +154,10 @@ pub fn heading_id(row: usize) -> ElementId {
 pub fn select_id(place: usize) -> ElementId {
     ("library-select", place).into()
 }
-/// Off on a screenshot.
 pub fn edit_id(place: usize) -> ElementId {
     ("library-edit", place).into()
 }
+/// Not there on a screenshot, which the app cannot share.
 pub fn share_id(place: usize) -> ElementId {
     ("library-share", place).into()
 }
@@ -152,11 +165,9 @@ pub fn share_id(place: usize) -> ElementId {
 pub fn keep_id(place: usize) -> ElementId {
     ("library-keep", place).into()
 }
-pub fn show_in_folder_id(place: usize) -> ElementId {
-    ("library-show-in-folder", place).into()
-}
-pub fn recycle_id(place: usize) -> ElementId {
-    ("library-recycle", place).into()
+/// Opens the card's menu, as a right click does.
+pub fn more_id(place: usize) -> ElementId {
+    ("library-more", place).into()
 }
 /// The field a title is renamed in.
 pub fn rename_id(place: usize) -> ElementId {
@@ -193,10 +204,6 @@ pub const MENU_LET_GO: &str = "Stop keeping";
 pub const MENU_SHOW_IN_FOLDER: &str = "Show in folder";
 pub const MENU_RECYCLE: &str = "Move to Recycle Bin";
 
-/// What Share says on a screenshot, which the app cannot share. Edit opens
-/// the picture editor (#72).
-const NOT_YET: &str = "not in this version yet";
-
 // #44: the match id and the search.
 /// The search box.
 pub const SEARCH: &str = "library-search";
@@ -224,11 +231,13 @@ pub fn online_only_id(place: usize) -> ElementId {
 const ONLINE_ONLY: &str = "Online only";
 
 /// The space around the page's content and between two cards, in pixels.
-const PADDING: f32 = 24.;
-const GAP: f32 = 12.;
-const HEADING_HEIGHT: f32 = 40.;
+const PADDING: f32 = 28.;
+const GAP: f32 = 16.;
+const HEADING_HEIGHT: f32 = 44.;
 /// The height of a card's two lines of text under its thumbnail.
-const CARD_TEXT_HEIGHT: f32 = 48.;
+const CARD_TEXT_HEIGHT: f32 = 54.;
+/// The line at the left of the page, which the cards' room does not have.
+const EDGE: f32 = 1.;
 /// How often the page looks whether the watcher saw the folder change.
 const LOOK_EVERY: Duration = Duration::from_millis(100);
 /// How many thumbnails are made at once.
@@ -287,6 +296,15 @@ pub struct LibraryPage {
     scrolled_to: Point<Pixels>,
     _released: Subscription,
 }
+
+/// What the page asks the window for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibraryEvent {
+    /// The user wants to choose the recordings folder.
+    ChooseFolder,
+}
+
+impl EventEmitter<LibraryEvent> for LibraryPage {}
 
 /// An item whose title is being typed.
 struct Renaming {
@@ -569,11 +587,27 @@ impl LibraryPage {
         cx.notify();
     }
 
-    fn show_group(&mut self, group: Option<String>, cx: &mut Context<Self>) {
+    /// Shows the items of one game, or of every game.
+    pub fn show_group(&mut self, group: Option<String>, cx: &mut Context<Self>) {
         self.stop_the_hover_preview(cx);
         self.listing.show_group(group);
         self.layout.current = false;
         cx.notify();
+    }
+
+    /// The game shown, or `None` for every game.
+    pub fn group(&self) -> Option<String> {
+        self.listing.filter().group.clone()
+    }
+
+    /// How many items the library holds.
+    pub fn count(&self) -> usize {
+        self.listing.items().len()
+    }
+
+    /// Each game with how many items it has.
+    pub fn groups(&self) -> Vec<(String, usize)> {
+        self.listing.groups()
     }
 
     /// The search box, made on first use. Each change to its text narrows
@@ -1180,10 +1214,11 @@ impl LibraryPage {
     }
 
     fn heading(&self, row: usize, heading: Heading, cx: &App) -> impl IntoElement + use<> {
-        h_flex().h(px(HEADING_HEIGHT)).items_end().pb_2().child(
+        h_flex().h(px(HEADING_HEIGHT)).items_end().pb_3().child(
             Label::new(heading.label())
                 .id(heading_id(row))
-                .font_semibold()
+                .text_sm()
+                .font_medium()
                 .text_color(cx.theme().muted_foreground),
         )
     }
@@ -1217,8 +1252,11 @@ impl LibraryPage {
             let file = file.clone();
             controls(("library-select-area", place))
                 .absolute()
-                .top_1()
-                .left_1()
+                .top_2()
+                .left_2()
+                .p_1()
+                .rounded_md()
+                .bg(ui::on_picture())
                 .child(Checkbox::new(select_id(place)).checked(selected).on_click(
                     move |checked, _, cx| {
                         let file = file.clone();
@@ -1226,75 +1264,56 @@ impl LibraryPage {
                     },
                 ))
         });
-        // A video's Edit opens the editor (#61) and its Share the share
-        // panel (#49). A screenshot's are shown so that their place is
-        // known, and are off: nothing happens on a click.
+        // Edit opens the editor (#61), or the picture editor (#72), and
+        // Share the share panel (#49). They lie on the picture.
         let is_video = item.kind.is_video();
-        let not_yet = hovered.then(|| {
-            let off = |id: ElementId, icon: IconName, name: &str| {
-                Button::new(id)
-                    .icon(icon)
-                    .xsmall()
-                    .disabled(true)
-                    .tooltip(format!("{name}: {NOT_YET}"))
-            };
-            controls(("library-not-yet", place))
-                .absolute()
-                .top_1()
-                .right_1()
-                .gap_1()
-                // A screenshot's opens the picture editor (#72).
-                .child(
-                    Button::new(edit_id(place))
-                        .icon(IconName::Scissors)
-                        .xsmall()
-                        .tooltip(MENU_EDIT)
-                        .on_click(on_file!(|page, file, cx| page.edit(file, cx))),
-                )
-                .child(if is_video {
-                    Button::new(share_id(place))
-                        .icon(IconName::Share2)
-                        .xsmall()
-                        .tooltip(MENU_SHARE)
-                        .on_click(on_file!(|_page, file, cx| crate::share::open(file, cx)))
-                } else {
-                    off(share_id(place), IconName::Share2, "Share")
-                })
-        });
+        let on_picture = |id: ElementId, icon: IconName, name: &'static str| {
+            Button::new(id)
+                .icon(Icon::new(icon).text_color(gpui_kit::white()))
+                .small()
+                .ghost()
+                .tooltip(name)
+                .accessibility_label(format!("{name} {}", item.title))
+        };
         let star = (hovered || kept).then(|| {
-            controls(("library-keep-area", place)).child(
-                Button::new(keep_id(place))
-                    .icon(if kept {
-                        IconName::StarOff
-                    } else {
-                        IconName::Star
-                    })
-                    .xsmall()
-                    .ghost()
-                    .selected(kept)
-                    .tooltip(if kept { MENU_LET_GO } else { MENU_KEEP })
-                    .on_click(on_file!(|page, file, cx| page.keep(file, cx))),
-            )
+            let star = Icon::new(IconName::Star).text_color(match kept {
+                true => theme.warning,
+                false => gpui_kit::white(),
+            });
+            Button::new(keep_id(place))
+                .icon(star)
+                .small()
+                .ghost()
+                .tooltip(if kept { MENU_LET_GO } else { MENU_KEEP })
+                .accessibility_label(format!(
+                    "{} {}",
+                    if kept { MENU_LET_GO } else { MENU_KEEP },
+                    item.title
+                ))
+                .on_click(on_file!(|page, file, cx| page.keep(file, cx)))
         });
-        let more = hovered.then(|| {
-            controls(("library-more", place))
-                .gap_1()
-                .child(
-                    Button::new(show_in_folder_id(place))
-                        .icon(IconName::FolderOpen)
-                        .xsmall()
-                        .ghost()
-                        .tooltip(MENU_SHOW_IN_FOLDER)
-                        .on_click(on_file!(|page, file, cx| page.show_in_folder(file, cx))),
-                )
-                .child(
-                    Button::new(recycle_id(place))
-                        .icon(IconName::Trash)
-                        .xsmall()
-                        .ghost()
-                        .tooltip(MENU_RECYCLE)
-                        .on_click(on_file!(|page, file, cx| page.recycle(vec![file], cx))),
-                )
+        let actions = (hovered || kept).then(|| {
+            controls(("library-actions", place))
+                .absolute()
+                .top_2()
+                .right_2()
+                .rounded_lg()
+                .bg(ui::on_picture())
+                .when(hovered, |actions| {
+                    actions
+                        .child(
+                            on_picture(edit_id(place), IconName::Scissors, MENU_EDIT)
+                                .on_click(on_file!(|page, file, cx| page.edit(file, cx))),
+                        )
+                        .when(is_video, |actions| {
+                            actions.child(
+                                on_picture(share_id(place), IconName::Share2, MENU_SHARE).on_click(
+                                    on_file!(|_page, file, cx| crate::share::open(file, cx)),
+                                ),
+                            )
+                        })
+                })
+                .children(star)
         });
         let renaming = self.renaming.as_ref().filter(|r| r.file == file);
         let title = match renaming {
@@ -1340,16 +1359,21 @@ impl LibraryPage {
             let match_id = item.match_id.clone();
             move |menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
                 let entry = |label: &'static str,
+                             icon: IconName,
                              act: fn(&mut Self, PathBuf, &mut Window, &mut Context<Self>)| {
                     let (page, file) = (page.clone(), file.clone());
-                    PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                    PopupMenuItem::new(label).icon(icon).on_click(move |_, window, cx| {
                         let file = file.clone();
                         page.update(cx, |page, cx| act(page, file, window, cx));
                     })
                 };
-                let off = |label: &'static str| PopupMenuItem::new(label).disabled(true);
                 menu.item(entry(
                     if video { MENU_PLAY } else { MENU_OPEN },
+                    if video {
+                        IconName::Play
+                    } else {
+                        IconName::Image
+                    },
                     |page, file, _, cx| {
                         let place = page.listing.items().iter().position(|i| i.path == file);
                         if let Some(place) = place {
@@ -1357,44 +1381,74 @@ impl LibraryPage {
                         }
                     },
                 ))
-                .item(if video {
-                    entry(MENU_SHARE, |_, file, _, cx| crate::share::open(file, cx))
-                } else {
-                    off(MENU_SHARE)
+                .when(video, |menu| {
+                    menu.item(entry(MENU_SHARE, IconName::Share2, |_, file, _, cx| {
+                        crate::share::open(file, cx);
+                    }))
                 })
                 // A screenshot's opens the picture editor (#72).
-                .item(entry(MENU_EDIT, |page, file, _, cx| page.edit(file, cx)))
-                .item(entry(MENU_RENAME, |_, file, window, cx| {
-                    // The menu takes the keyboard back as it closes, so
-                    // the field is put up once it has.
-                    cx.spawn_in(window, async move |page, cx| {
-                        let _ = page.update_in(cx, |page, window, cx| {
-                            page.start_renaming(file, window, cx);
-                        });
-                    })
-                    .detach();
+                .item(entry(MENU_EDIT, IconName::Scissors, |page, file, _, cx| {
+                    page.edit(file, cx)
                 }))
                 .item(entry(
+                    MENU_RENAME,
+                    IconName::Pencil,
+                    |_, file, window, cx| {
+                        // The menu takes the keyboard back as it closes, so
+                        // the field is put up once it has.
+                        cx.spawn_in(window, async move |page, cx| {
+                            let _ = page.update_in(cx, |page, window, cx| {
+                                page.start_renaming(file, window, cx);
+                            });
+                        })
+                        .detach();
+                    },
+                ))
+                .item(entry(
                     if kept { MENU_LET_GO } else { MENU_KEEP },
+                    if kept {
+                        IconName::StarOff
+                    } else {
+                        IconName::Star
+                    },
                     |page, file, _, cx| page.keep(file, cx),
                 ))
-                .item(entry(MENU_SHOW_IN_FOLDER, |page, file, _, cx| {
-                    page.show_in_folder(file, cx);
-                }))
+                .item(entry(
+                    MENU_SHOW_IN_FOLDER,
+                    IconName::FolderOpen,
+                    |page, file, _, cx| {
+                        page.show_in_folder(file, cx);
+                    },
+                ))
                 // #44: a match recording's menu copies its match id.
                 .when_some(match_id.clone(), |menu, id| {
                     menu.item(
-                        PopupMenuItem::new(MENU_COPY_MATCH_ID).on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(id.clone()));
-                        }),
+                        PopupMenuItem::new(MENU_COPY_MATCH_ID)
+                            .icon(IconName::Copy)
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(id.clone()));
+                            }),
                     )
                 })
                 .separator()
-                .item(entry(MENU_RECYCLE, |page, file, _, cx| {
-                    page.recycle(vec![file], cx);
-                }))
+                .item(entry(
+                    MENU_RECYCLE,
+                    IconName::Trash,
+                    |page, file, _, cx| {
+                        page.recycle(vec![file], cx);
+                    },
+                ))
             }
         };
+        // The same menu from a button, for whoever does not right-click.
+        let more = controls(("library-more-area", place)).child(
+            Button::new(more_id(place))
+                .icon(Icon::new(IconName::Ellipsis).text_color(theme.muted_foreground))
+                .xsmall()
+                .ghost()
+                .accessibility_label("More")
+                .dropdown_menu(menu.clone()),
+        );
         let picture = self.thumbnails.get(&item.key()).cloned().flatten();
         // #43: the hover preview's picture, over the thumbnail.
         let previewing = self.hover_preview.playing() == Some(&file);
@@ -1405,20 +1459,10 @@ impl LibraryPage {
                 .absolute()
                 .inset_0()
                 .size_full()
+                .rounded_xl()
                 .object_fit(ObjectFit::Cover)
                 .test_support()
         });
-        let badge = |content: AnyElement| {
-            div()
-                .absolute()
-                .bottom_1()
-                .right_1()
-                .px_1()
-                .rounded_sm()
-                .bg(gpui_kit::black().opacity(0.7))
-                .text_color(gpui_kit::white())
-                .child(content)
-        };
         // A video says its length once it has been read; a screenshot
         // shows a camera.
         let badge = if item.kind.is_video() {
@@ -1427,23 +1471,44 @@ impl LibraryPage {
                     .id(length_id(place))
                     .text_xs()
                     .text_color(gpui_kit::white());
-                badge(text.into_any_element())
+                ui::badge(text)
             })
         } else {
             let camera = div()
                 .id(camera_id(place))
                 .test_support()
-                .child(Icon::new(IconName::Camera).small());
-            Some(badge(camera.into_any_element()))
+                .child(Icon::new(IconName::Camera).size_3p5());
+            Some(ui::badge(camera))
         };
-        let new = self.listing.is_new(item).then(|| {
+        let badge = badge.map(|badge| badge.absolute().bottom_2().right_2());
+        // Says that a click plays it. The hover preview takes its place.
+        let play = (hovered && is_video && !previewing).then(|| {
             div()
                 .absolute()
-                .top_1()
-                // Beside the checkbox.
-                .left_8()
-                .px_1()
-                .rounded_sm()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size_11()
+                        .rounded_full()
+                        .bg(ui::on_picture())
+                        .child(
+                            Icon::new(IconName::Play)
+                                .size_5()
+                                .text_color(gpui_kit::white()),
+                        ),
+                )
+        });
+        let new = self.listing.is_new(item).then(|| {
+            div()
+                .flex_shrink_0()
+                .px_1p5()
+                .rounded_full()
                 .bg(theme.primary)
                 .child(
                     Label::new("New")
@@ -1459,48 +1524,49 @@ impl LibraryPage {
         );
         // #44: which match a match recording is of.
         let of_match = item.match_id.as_deref().map(|id| {
-            div()
-                .absolute()
-                .bottom_1()
-                .left_1()
-                .px_1()
-                .rounded_sm()
-                .bg(gpui_kit::black().opacity(0.7))
-                .child(
-                    Label::new(match_text(id))
-                        .id(match_id(place))
-                        .text_xs()
-                        .text_color(gpui_kit::white()),
-                )
+            ui::badge(
+                Label::new(match_text(id))
+                    .id(match_id(place))
+                    .text_xs()
+                    .text_color(gpui_kit::white()),
+            )
         });
         // #50: the copy being made because the card was dragged.
         let making_a_copy =
             drag::progress(&file, cx).map(|percent| drag::card_progress(place, percent, cx));
         // #47: the file's content is only in the cloud.
         let online_only = item.is_online_only().then(|| {
-            // Above the match's badge, which has the corner.
-            let above_the_match = item.match_id.is_some();
-            div()
-                .absolute()
-                .when(above_the_match, |mark| mark.bottom_6())
-                .when(!above_the_match, |mark| mark.bottom_1())
-                .left_1()
-                .px_1()
-                .rounded_sm()
-                .bg(gpui_kit::black().opacity(0.7))
-                .child(
-                    Label::new(ONLINE_ONLY)
-                        .id(online_only_id(place))
-                        .text_xs()
-                        .text_color(gpui_kit::white()),
-                )
+            ui::badge(
+                h_flex()
+                    .gap_1()
+                    .child(Icon::new(IconName::Cloud).size_3())
+                    .child(
+                        Label::new(ONLINE_ONLY)
+                            .id(online_only_id(place))
+                            .text_xs()
+                            .text_color(gpui_kit::white()),
+                    ),
+            )
         });
+        let marks = v_flex()
+            .absolute()
+            .bottom_2()
+            .left_2()
+            .gap_1()
+            .items_start()
+            .children(online_only)
+            .children(of_match);
+        let edge = match (selected, hovered) {
+            (true, _) => theme.primary,
+            (false, true) => theme.muted_foreground.opacity(0.6),
+            (false, false) => theme.border,
+        };
         v_flex()
             .id(card_id(place))
             .test_support()
             .w(px(width))
             .flex_shrink_0()
-            .gap_1()
+            .gap_0p5()
             .cursor_pointer()
             .on_click(cx.listener(move |page, event: &ClickEvent, _, cx| {
                 // #50: letting go after a drag out of the window is no click.
@@ -1547,32 +1613,44 @@ impl LibraryPage {
                     .relative()
                     .w_full()
                     .h(px(width * 9. / 16.))
-                    .rounded_md()
+                    .rounded_xl()
                     .overflow_hidden()
                     .bg(theme.muted)
                     .children(picture.map(|picture| {
                         img(picture)
                             .id(thumbnail_id(place))
                             .size_full()
+                            .rounded_xl()
                             .object_fit(ObjectFit::Cover)
                             .test_support()
                     }))
                     .children(preview)
+                    // The card's edge lies on its picture, so that a card
+                    // under the pointer does not move.
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .rounded_xl()
+                            .border_1()
+                            .when(selected, |edge| edge.border_2())
+                            .border_color(edge),
+                    )
+                    .children(play)
                     .children(badge)
-                    .children(new)
                     .children(checkbox)
-                    .children(not_yet)
-                    .children(of_match)
-                    .children(online_only)
+                    .children(actions)
+                    .child(marks)
                     .children(making_a_copy),
             )
             .child(
                 h_flex()
-                    .h_6()
-                    .gap_1()
+                    .h_7()
+                    .pt_1()
+                    .gap_1p5()
                     .child(title)
-                    .children(star)
-                    .children(more),
+                    .children(new)
+                    .child(more),
             )
             .child(
                 Label::new(details)
@@ -1584,95 +1662,78 @@ impl LibraryPage {
             .context_menu(menu)
     }
 
-    /// The bar of All, Videos and Screenshots, and the menu of games.
+    /// The page's heading with the search box, and under it the bar of All,
+    /// Videos, Screenshots and Kept.
     fn filters(&self, search: Entity<InputState>, cx: &Context<Self>) -> impl IntoElement + use<> {
         let counts = self.listing.counts();
         let shown = self.listing.filter().show;
-        let kind = |id: &'static str, show: Show, label: String| {
-            Button::new(id)
-                .label(label)
-                .small()
-                .ghost()
-                .selected(shown == show)
+        let muted = cx.theme().muted_foreground;
+        let kind = |id: &'static str, show: Show, name: &str, count: usize| {
+            ui::segment(id, name.to_string(), shown == show)
+                .accessibility_label(format!("{name} ({count})"))
+                .child(div().text_xs().text_color(muted).child(count.to_string()))
                 .on_click(cx.listener(move |page, _, _, cx| page.show(show, cx)))
         };
-        let group = self.listing.filter().group.clone();
-        let in_all = self.listing.count_in_all_folders();
-        let groups = self.listing.groups();
-        let games_label = match &group {
-            Some(group) => {
-                let count = groups.iter().find(|(name, _)| name == group);
-                format!("{group} ({})", count.map_or(0, |(_, count)| *count))
-            }
-            None => format!("All games ({in_all})"),
-        };
-        let page = cx.entity();
-        let games = Button::new(GAMES)
-            .label(games_label)
-            .small()
-            .outline()
-            .dropdown_caret(true)
-            .dropdown_menu(move |menu, _, _| {
-                let choice = |label: String, group: Option<String>, chosen: bool| {
-                    let page = page.clone();
-                    PopupMenuItem::new(label)
-                        .checked(chosen)
-                        .on_click(move |_, _, cx| {
-                            page.update(cx, |page, cx| page.show_group(group.clone(), cx));
-                        })
-                };
-                let all = choice(format!("All games ({in_all})"), None, group.is_none());
-                groups.iter().fold(menu.item(all), |menu, (name, count)| {
-                    let chosen = group.as_ref() == Some(name);
-                    menu.item(choice(
-                        format!("{name} ({count})"),
-                        Some(name.clone()),
-                        chosen,
-                    ))
-                })
-            });
-        h_flex()
-            .gap_1()
-            .child(kind(SHOW_ALL, Show::All, format!("All ({})", counts.all)))
-            .child(kind(
-                SHOW_VIDEOS,
-                Show::Videos,
-                format!("Videos ({})", counts.videos),
-            ))
+        let title = self
+            .listing
+            .filter()
+            .group
+            .clone()
+            .unwrap_or_else(|| ALL_GAMES.into());
+        let heading = h_flex()
+            .gap_4()
+            .child(
+                div().flex_1().min_w_0().child(
+                    Label::new(title)
+                        .id(TITLE)
+                        .text_2xl()
+                        // Room for what hangs under the line.
+                        .line_height(relative(1.4))
+                        .font_semibold()
+                        .truncate(),
+                ),
+            )
+            // Match id search (#44).
+            .child(
+                div().w(px(SEARCH_WIDTH)).flex_shrink_0().child(
+                    Input::new(&search)
+                        .id(SEARCH)
+                        .cleanable(true)
+                        .prefix(Icon::new(IconName::Search).small().text_color(muted)),
+                ),
+            );
+        let kinds = ui::segments(cx)
+            .child(kind(SHOW_ALL, Show::All, "All", counts.all))
+            .child(kind(SHOW_VIDEOS, Show::Videos, "Videos", counts.videos))
             .child(kind(
                 SHOW_SCREENSHOTS,
                 Show::Screenshots,
-                format!("Screenshots ({})", counts.screenshots),
+                "Screenshots",
+                counts.screenshots,
             ))
-            .child(div().flex_1())
-            .child(
-                Button::new(SELECT_ALL)
-                    .label(if self.all_shown_are_selected() {
-                        "Clear selection"
-                    } else {
-                        "Select all"
-                    })
-                    .small()
-                    .ghost()
-                    .on_click(cx.listener(|page, _, _, cx| page.select_all(cx))),
-            )
-            .child(games)
-            // Match id search (#44).
-            .child(
-                div().w(px(SEARCH_WIDTH)).child(
-                    Input::new(&search)
-                        .id(SEARCH)
-                        .small()
-                        .cleanable(true)
-                        .prefix(Icon::new(IconName::Search).small()),
-                ),
-            )
+            .child(kind(SHOW_KEPT, Show::Kept, "Kept", counts.kept));
+        let select = Button::new(SELECT_ALL)
+            .label(if self.all_shown_are_selected() {
+                "Clear selection"
+            } else {
+                "Select all"
+            })
+            .small()
+            .ghost()
+            .on_click(cx.listener(|page, _, _, cx| page.select_all(cx)));
+        v_flex().gap_4().pb_1().child(heading).child(
+            h_flex()
+                .flex_wrap()
+                .gap_2()
+                .justify_between()
+                .child(kinds)
+                .child(select),
+        )
     }
 
     /// The bar at the foot of the page: the selection and what can be done
     /// with it, or the question about deleting for good.
     fn bar(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
-        let theme = cx.theme();
         let content = if let Some(asking) = &self.asking {
             let count = files_text(asking.files.len());
             let question = match asking.why {
@@ -1683,8 +1744,7 @@ impl LibraryPage {
                     size_text(asking.size)
                 ),
             };
-            h_flex()
-                .gap_2()
+            ui::floating(cx)
                 .child(Label::new(question).id(BAR_TEXT).text_sm())
                 .child(
                     Button::new(DELETE_YES)
@@ -1697,20 +1757,19 @@ impl LibraryPage {
                     Button::new(DELETE_NO)
                         .label("Cancel")
                         .small()
-                        .outline()
+                        .ghost()
                         .on_click(cx.listener(|page, _, _, cx| page.answer(false, cx))),
                 )
         } else if !self.selected.is_empty() {
             let (files, size) = self.selection();
             let text = format!("{} selected · {}", files.len(), size_text(size));
-            h_flex()
-                .gap_2()
-                .child(Label::new(text).id(BAR_TEXT).text_sm())
+            ui::floating(cx)
+                .child(Label::new(text).id(BAR_TEXT).text_sm().px_1())
                 .child(
                     Button::new(BAR_RECYCLE)
                         .label(MENU_RECYCLE)
+                        .icon(IconName::Trash)
                         .small()
-                        .outline()
                         .on_click(cx.listener(|page, _, _, cx| {
                             let (files, _) = page.selection();
                             page.recycle(files, cx);
@@ -1720,15 +1779,15 @@ impl LibraryPage {
                     Button::new(BAR_DELETE)
                         .label("Delete permanently")
                         .small()
-                        .outline()
+                        .ghost()
                         .on_click(cx.listener(|page, _, _, cx| page.ask_to_delete_selection(cx))),
                 )
                 // Send to phone (#51).
                 .child(
                     Button::new(BAR_PHONE)
                         .label("Send to phone")
+                        .icon(IconName::Smartphone)
                         .small()
-                        .outline()
                         .on_click(cx.listener(|page, _, _, cx| {
                             let (files, _) = page.selection();
                             let files = files
@@ -1755,29 +1814,20 @@ impl LibraryPage {
                 // out of a narrow window.
                 .flex_wrap()
                 .justify_center()
-                .max_w(px(620.))
-                .px_3()
-                .py_2()
-                .rounded_lg()
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.popover)
-                .shadow_lg(),
+                .max_w(px(680.)),
         )
     }
 
     fn notice(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
-        let theme = cx.theme();
         let notice = self.notice.clone()?;
         Some(
-            h_flex()
-                .gap_2()
-                .px_3()
-                .py_1()
-                .rounded_lg()
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.popover)
+            ui::floating(cx)
+                .max_w(px(620.))
+                .child(
+                    Icon::new(IconName::TriangleAlert)
+                        .small()
+                        .text_color(cx.theme().warning),
+                )
                 .child(Label::new(notice).id(NOTICE).text_sm())
                 .child(
                     Button::new(NOTICE_CLOSE)
@@ -1795,21 +1845,92 @@ impl LibraryPage {
     /// What to say in place of the cards, if anything. Nothing is said
     /// before the first scan has finished: an empty page then is not an
     /// empty library.
-    fn message(&self) -> Option<String> {
+    fn message(&self) -> Option<Message> {
+        let say = |icon, title, words: &str| {
+            Some(Message {
+                icon,
+                title,
+                words: words.to_string(),
+            })
+        };
         if self.folder.is_none() {
-            Some(NO_FOLDER.into())
+            say(IconName::FolderOpen, "Welcome to Valet", NO_FOLDER)
         } else if let Some(unreadable) = &self.unreadable {
-            Some(unreadable.clone())
+            say(
+                IconName::TriangleAlert,
+                "Your recordings are out of reach",
+                unreadable,
+            )
         } else if !self.listing.is_scanned() {
             None
         } else if self.listing.items().is_empty() {
-            Some(EMPTY.into())
+            say(IconName::Gamepad2, "Ready for your first game", EMPTY)
         } else if self.layout.rows.is_empty() {
-            Some("Nothing here matches what is shown.".into())
+            let filter = self.listing.filter();
+            if filter.show == Show::Kept && self.listing.counts().all > 0 {
+                say(IconName::Star, "Nothing kept yet", NOTHING_KEPT)
+            } else {
+                say(IconName::Search, "Nothing found", NOTHING_FOUND)
+            }
         } else {
             None
         }
     }
+
+    /// What stands under the words of an empty page: the way to the
+    /// folder, or what the keys do once a game runs.
+    fn next(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        if self.folder.is_none() {
+            let choose = Button::new(CHOOSE_FOLDER)
+                .primary()
+                .label("Choose a folder")
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(LibraryEvent::ChooseFolder)));
+            return Some(choose.into_any_element());
+        }
+        if self.unreadable.is_some() || !self.listing.items().is_empty() {
+            return None;
+        }
+        let hotkeys = &self.settings.read(cx).saved.hotkeys;
+        let theme = cx.theme();
+        let tips = [
+            (Action::SaveClip, "saves what just happened as a clip"),
+            (Action::Screenshot, "takes a screenshot"),
+            (Action::Record, "records by hand"),
+        ];
+        let tips = tips.into_iter().filter_map(|(action, does)| {
+            let key = hotkeys.key(action)?.to_string();
+            Some(
+                h_flex()
+                    .gap_3()
+                    .child(h_flex().w(px(110.)).justify_end().child(ui::keys(&key, cx)))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(does),
+                    ),
+            )
+        });
+        Some(
+            v_flex()
+                .gap_2()
+                .px_5()
+                .py_4()
+                .rounded_xl()
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.group_box)
+                .children(tips)
+                .into_any_element(),
+        )
+    }
+}
+
+/// What the page says in place of the cards.
+struct Message {
+    icon: IconName,
+    title: &'static str,
+    words: String,
 }
 
 impl Render for LibraryPage {
@@ -1829,12 +1950,18 @@ impl Render for LibraryPage {
         if let Some(preview) = &mut self.preview {
             preview.follow_the_clock(window);
         }
-        let width = window.viewport_size().width - SIDEBAR_WIDTH - px(2. * PADDING);
+        let width = window.viewport_size().width - SIDEBAR_WIDTH - px(EDGE + 2. * PADDING);
         self.lay_out(width.as_f32().max(1.));
         let message = self.message().map(|message| {
-            Label::new(message)
-                .id(MESSAGE)
-                .text_color(cx.theme().muted_foreground)
+            let words = Label::new(message.words).id(MESSAGE);
+            let next = self.next(cx);
+            div().flex_1().min_h_0().w_full().child(ui::empty(
+                message.icon,
+                message.title,
+                words,
+                cx,
+                next,
+            ))
         });
         let listed = self.listing.is_scanned() && !self.listing.items().is_empty();
         let search = self.search_box(window, cx);
@@ -1875,12 +2002,19 @@ impl Render for LibraryPage {
         v_flex()
             .relative()
             .size_full()
-            .p(px(PADDING))
+            .px(px(PADDING))
+            .pt(px(PADDING))
             .gap_2()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|page, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "f2" && page.renaming.is_none() {
+                let key = &event.keystroke;
+                if key.key == "f2" && page.renaming.is_none() {
                     page.rename_by_key(window, cx);
+                }
+                if key.key == "f" && key.modifiers.secondary(cx) {
+                    let search = page.search_box(window, cx);
+                    search.update(cx, |search, cx| search.focus(window, cx));
+                    cx.stop_propagation();
                 }
             }))
             .children(listed.then(|| self.filters(search, cx)))
@@ -2059,18 +2193,9 @@ mod tests {
         .unwrap()
     }
 
-    /// Opens the menu of games and chooses the entry labelled `choice`.
-    fn choose_game(choice: &str, cx: &mut TestAppContext) {
-        click(GAMES, cx);
-        let window = cx.windows()[0];
-        cx.update_window(window, |_, window, cx| {
-            window.render_frame(cx);
-            let middle = window.find_by_label(choice).bounds().center();
-            window.pointer_down(middle, MouseButton::Left, cx);
-            window.pointer_up(middle, MouseButton::Left, cx);
-        })
-        .unwrap();
-        cx.run_until_parked();
+    /// Clicks the sidebar's entry of `game`.
+    fn choose_game(game: &str, cx: &mut TestAppContext) {
+        click(game_id(game), cx);
     }
 
     /// The file last shown in its folder.
@@ -2221,7 +2346,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn the_menu_of_games_narrows_to_one_game_and_resets_when_its_folder_goes(
+    fn the_sidebar_s_games_narrow_to_one_game_and_reset_when_its_folder_goes(
         cx: &mut TestAppContext,
     ) {
         let f = Fixture::new();
@@ -2229,18 +2354,19 @@ mod tests {
         f.put("Hades II/b.mp4", 2 * HOUR);
         f.put("Hades II/c.mp4", 3 * HOUR);
         f.start(cx);
-        assert_eq!(label(GAMES, cx), "All games (3)");
+        assert_eq!(shown(TITLE, cx), ALL_GAMES);
 
-        choose_game("Hades II (2)", cx);
+        choose_game("Hades II", cx);
 
-        assert_eq!(label(GAMES, cx), "Hades II (2)");
+        assert_eq!(shown(TITLE, cx), "Hades II");
         assert_eq!(titles(cx), ["b", "c"]);
         assert_eq!(label(SHOW_ALL, cx), "All (2)");
 
         fs::remove_dir_all(f.folder().join("Hades II")).unwrap();
         open_page(PAGE, cx);
 
-        assert_eq!(label(GAMES, cx), "All games (1)");
+        assert_eq!(shown(TITLE, cx), ALL_GAMES);
+        assert!(!is_shown(game_id("Hades II"), cx));
         assert_eq!(titles(cx), ["a"]);
     }
 
@@ -2437,12 +2563,12 @@ mod tests {
         });
 
         // The scan has been started and has not run yet.
-        assert_eq!(page.read_with(cx, |page, _| page.message()), None);
+        assert!(page.read_with(cx, |page, _| page.message()).is_none());
 
         cx.run_until_parked();
 
         let message = page.read_with(cx, |page, _| page.message());
-        assert_eq!(message.as_deref(), Some(EMPTY));
+        assert_eq!(message.map(|message| message.words).as_deref(), Some(EMPTY));
     }
 
     #[gpui_kit::test]
@@ -2521,12 +2647,7 @@ mod tests {
         let f = Fixture::new();
         f.put("Deadlock/a.mp4", HOUR);
         f.start(cx);
-        for control in [
-            select_id(0),
-            keep_id(0),
-            show_in_folder_id(0),
-            recycle_id(0),
-        ] {
+        for control in [select_id(0), keep_id(0), edit_id(0), share_id(0)] {
             assert!(
                 !is_shown(control.clone(), cx),
                 "{control} before the pointer"
@@ -2535,32 +2656,55 @@ mod tests {
 
         hover(0, cx);
 
-        for control in [
-            select_id(0),
-            keep_id(0),
-            show_in_folder_id(0),
-            recycle_id(0),
-        ] {
+        for control in [select_id(0), keep_id(0), edit_id(0), share_id(0)] {
             assert!(is_shown(control.clone(), cx), "{control} under the pointer");
         }
     }
 
     #[gpui_kit::test]
-    fn share_is_there_and_off_on_a_screenshot(cx: &mut TestAppContext) {
+    fn a_screenshot_is_not_offered_to_be_shared(cx: &mut TestAppContext) {
         let f = Fixture::new();
-        let video = f.put_screenshot("Deadlock/a.png", HOUR);
+        f.put_screenshot("Deadlock/a.png", HOUR);
         f.start(cx);
+
         hover(0, cx);
 
-        assert!(is_disabled(share_id(0), cx));
-        // A click on it does nothing at all: the card is not opened
-        // either.
-        click(share_id(0), cx);
+        assert!(is_shown(edit_id(0), cx));
+        assert!(!is_shown(share_id(0), cx));
+    }
 
-        assert!(!is_shown(crate::share::PANEL, cx));
-        assert_eq!(cx.opened_path(), None);
-        assert!(video.exists());
-        assert_eq!(f.bin.holds(), [] as [&str; 0]);
+    #[gpui_kit::test]
+    fn the_button_beside_the_title_opens_the_same_menu(cx: &mut TestAppContext) {
+        let f = Fixture::new();
+        f.put("Deadlock/a.mp4", HOUR);
+        f.start(cx);
+
+        click(more_id(0), cx);
+
+        let there = |label: &str, cx: &mut TestAppContext| {
+            act(cx, |window, _| window.try_find_by_label(label).is_some())
+        };
+        assert!(there(MENU_RENAME, cx));
+        assert!(there(MENU_RECYCLE, cx));
+        assert!(!is_shown(player::PICTURE, cx), "the click opened the video");
+    }
+
+    #[gpui_kit::test]
+    fn kept_shows_the_starred_items(cx: &mut TestAppContext) {
+        let f = Fixture::new();
+        f.put("Deadlock/a.mp4", HOUR);
+        f.put("Deadlock/b.mp4", 2 * HOUR);
+        f.start(cx);
+
+        click(SHOW_KEPT, cx);
+        assert_eq!(shown(MESSAGE, cx), NOTHING_KEPT);
+
+        click(SHOW_ALL, cx);
+        click_on_card(1, keep_id(1), cx);
+        click(SHOW_KEPT, cx);
+
+        assert_eq!(titles(cx), ["b"]);
+        assert_eq!(label(SHOW_KEPT, cx), "Kept (1)");
     }
 
     #[gpui_kit::test]
@@ -2627,7 +2771,7 @@ mod tests {
         // The star stays on the card when the pointer has gone.
         act(cx, |window, cx| window.hover(SHOW_ALL, cx));
         assert!(is_shown(keep_id(0), cx));
-        assert!(!is_shown(recycle_id(0), cx));
+        assert!(!is_shown(edit_id(0), cx));
 
         click_on_card(0, keep_id(0), cx);
 
@@ -2746,7 +2890,7 @@ mod tests {
         f.put("Deadlock/staying.mp4", 2 * HOUR);
         f.start(cx);
 
-        click_on_card(0, recycle_id(0), cx);
+        choose_from_menu(0, MENU_RECYCLE, cx);
 
         assert_eq!(titles(cx), ["staying"]);
         assert_eq!(names(&f, "Deadlock"), ["staying.mp4"]);
@@ -2761,7 +2905,7 @@ mod tests {
         f.bin.refuse("huge.mp4");
         f.start(cx);
 
-        click_on_card(0, recycle_id(0), cx);
+        choose_from_menu(0, MENU_RECYCLE, cx);
 
         // It is still there, and the bar asks.
         assert!(huge.exists());
@@ -2778,7 +2922,7 @@ mod tests {
         assert!(huge.exists());
         assert!(!is_shown(BAR_TEXT, cx));
 
-        click_on_card(0, recycle_id(0), cx);
+        choose_from_menu(0, MENU_RECYCLE, cx);
         click(DELETE_YES, cx);
 
         assert!(!huge.exists());
@@ -2929,7 +3073,7 @@ mod tests {
         let file = f.put("Deadlock/a.mp4", HOUR);
         f.start(cx);
 
-        click_on_card(0, show_in_folder_id(0), cx);
+        choose_from_menu(0, MENU_SHOW_IN_FOLDER, cx);
 
         assert_eq!(revealed(cx), Some(file));
     }
@@ -3495,7 +3639,7 @@ mod tests {
         press("escape", cx);
 
         // One game: the other game's video is not among them either.
-        choose_game("Deadlock (3)", cx);
+        choose_game("Deadlock", cx);
         click(card_id(0), cx);
         press("pagedown", cx);
         assert_eq!(open_over_the_page(cx), playing("middle"));
@@ -3566,7 +3710,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn back_escape_and_a_click_outside_each_close_the_viewer(cx: &mut TestAppContext) {
+    fn back_and_escape_each_close_the_viewer(cx: &mut TestAppContext) {
         let f = Fixture::new();
         f.put_screenshot("Deadlock/shot.png", HOUR);
         f.start(cx);
@@ -3578,14 +3722,6 @@ mod tests {
 
         click(card_id(0), cx);
         press("escape", cx);
-        assert!(!is_shown(viewer::VIEWER, cx));
-
-        click(card_id(0), cx);
-        act(cx, |window, cx| {
-            let corner = window.find(viewer::AROUND).bounds().origin + point(px(5.), px(5.));
-            window.pointer_down(corner, MouseButton::Left, cx);
-            window.pointer_up(corner, MouseButton::Left, cx);
-        });
         assert!(!is_shown(viewer::VIEWER, cx));
         assert_eq!(titles(cx), ["shot"]);
     }

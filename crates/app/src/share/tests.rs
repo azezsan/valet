@@ -640,7 +640,7 @@ fn a_click_outside_the_panel_closes_it(cx: &mut TestAppContext) {
     f.share(&video, cx);
 
     in_window(cx, |window, cx| {
-        let edge = point(px(5.), px(5.));
+        let edge = point(px(5.), px(60.));
         window.pointer_down(edge, MouseButton::Left, cx);
         window.pointer_up(edge, MouseButton::Left, cx);
     });

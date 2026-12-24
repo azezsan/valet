@@ -1,7 +1,7 @@
 //! The engine thread: steps `recorder-core`'s engine once a second for the
 //! life of the app and sends each new status to the main thread. It also
 //! checks the setup checklist every few seconds and sends it when it changes.
-//! After every step it works out the one notice the Status page shows, from
+//! After every step it works out the one notice the top of the window shows, from
 //! what the recorder lists and the other recorders found running, and sends
 //! it when it changes.
 //! It also notes each recording the engine saved in the library's index as

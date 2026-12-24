@@ -25,15 +25,15 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme, Disableable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, ElementId, Entity, Subscription, Window, div, px, relative};
+use gpui_kit::{ClickEvent, Context, ElementId, Entity, Subscription, Window, div, px, relative};
 use recorder_core::edit::keys::Request;
 use recorder_core::edit::sound::{Heard, LONGEST_FADE, LOUDEST, Level, TRACKS};
 use recorder_core::edit::{self, Edit, Part};
 use recorder_core::share::time_text;
 
-use super::{EditorView, Open, Said};
+use super::{EditorView, Open, Said, look};
 
 /// The Sound tile.
 pub const TILE: &str = "editor-sound";
@@ -440,34 +440,29 @@ impl EditorView {
 
     /// The Sound tile.
     pub(super) fn sound_tile(&self, open: &Open, cx: &Context<Self>) -> Button {
-        let tile = Button::new(TILE)
-            .icon(IconName::Volume2)
-            .label("Sound")
+        look::tile(TILE, IconName::Volume2, "Sound", open.sound.sheet.is_some())
             .disabled(open.error.is_some())
             .on_click(cx.listener(|this, _, window, cx| {
                 this.sound_asked(Request::SoundSheet, Some(window), cx);
-            }));
-        if open.sound.sheet.is_some() {
-            tile.primary()
-        } else {
-            tile
-        }
+            }))
     }
 
-    /// Add sound and Add clip, beside the tiles.
+    /// Add sound and Add clip, over the parts.
     pub(super) fn add_media(&self, open: &Open, cx: &Context<Self>) -> impl IntoElement + use<> {
         let off = open.error.is_some();
         h_flex()
-            .gap_2()
+            .gap_1()
             .child(
                 Button::new(ADD_SOUND)
-                    .icon(IconName::Plus)
+                    .ghost()
+                    .icon(IconName::Music)
                     .label("Add sound")
                     .disabled(off)
                     .on_click(cx.listener(|this, _, _, cx| this.pick(false, cx))),
             )
             .child(
                 Button::new(ADD_CLIP)
+                    .ghost()
                     .icon(IconName::Film)
                     .label("Add clip")
                     .disabled(off)
@@ -482,7 +477,6 @@ impl EditorView {
         cx: &Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
         let sheet = open.sound.sheet.as_ref()?;
-        let muted_text = cx.theme().muted_foreground;
         let ask = |request: Request| cx.listener(move |this, _, _, cx| this.ask(request, cx));
         let edit = open.history.edit();
         let whose = match open.chosen.len() {
@@ -559,7 +553,7 @@ impl EditorView {
             h_flex()
                 .gap_2()
                 .items_center()
-                .child(div().w(px(56.)).child(Label::new(label).text_sm()))
+                .child(div().w(px(64.)).child(Label::new(label).text_sm()))
                 .child(
                     div()
                         .id(slider_id)
@@ -599,20 +593,12 @@ impl EditorView {
                         .on_click(ask(Request::RemoveSound(place))),
                 )
         });
+        let close = cx.listener(|this, _: &ClickEvent, window, cx| {
+            this.sound_asked(Request::SoundSheet, Some(window), cx);
+        });
         Some(
-            v_flex()
-                .id(SHEET)
-                .test_support()
-                .w(px(260.))
-                .flex_shrink_0()
-                .gap_3()
-                .p_3()
-                .rounded_md()
-                .border_1()
-                .border_color(cx.theme().border)
-                .overflow_y_scroll()
-                .child(Label::new("Sound"))
-                .child(Label::new(whose).id(WHOSE).text_sm().text_color(muted_text))
+            look::sheet(SHEET, "Sound", Box::new(close), cx)
+                .child(look::about(whose, cx).id(WHOSE))
                 .children(
                     sheet
                         .names
@@ -627,7 +613,11 @@ impl EditorView {
                         .disabled(!own)
                         .on_click(ask(Request::LevelsAsVideo))
                 }))
-                .child(Label::new("Fades, for the whole edit").text_sm())
+                .child(
+                    Label::new("Fades, for the whole video")
+                        .text_sm()
+                        .font_semibold(),
+                )
                 .child(fade(
                     "Fade in",
                     FADE_IN,
@@ -642,7 +632,10 @@ impl EditorView {
                     &sheet.fade_out,
                     shown_fade(Slid::FadeOut, &sheet.fade_out, edit.fade_out),
                 ))
-                .children((!edit.sounds.is_empty()).then(|| Label::new("Added sounds").text_sm()))
+                .children(
+                    (!edit.sounds.is_empty())
+                        .then(|| Label::new("Added sounds").text_sm().font_semibold()),
+                )
                 .children(sounds),
         )
     }

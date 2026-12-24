@@ -22,6 +22,7 @@
     "bump": "node scripts/app-version.ts bump",
     "merge": "node scripts/merge.ts",
     "release": "node scripts/release.ts",
+    "app:pictures": "node scripts/app-pictures.ts",
     "app:release": "node scripts/app-release.ts"
   },
   "devDependencies": {

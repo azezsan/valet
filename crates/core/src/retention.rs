@@ -29,6 +29,7 @@ use std::time::{Duration, SystemTime};
 use crate::cloud::{Pc, Presence, Provider};
 use crate::library::{self, Index, Item, Kind};
 use crate::recorder::has_extension;
+use crate::settings::RetentionRule;
 
 const VIDEO_EXTENSIONS: [&str; 5] = ["mp4", "mkv", "avi", "mov", "wmv"];
 pub const GIB: u64 = 1024 * 1024 * 1024;
@@ -379,9 +380,6 @@ pub enum Limit<'a> {
     FillDisk { disk: Option<(&'a str, u32)> },
 }
 
-/// What every limit's sentence calls the items a rule counts.
-const WHAT: &str = "what the app recorded and you have not kept";
-
 /// What a retention rule counts of the library and where its limit is, in
 /// words: how the user knows when deletion will start.
 pub fn limit_text(usage: &Usage, limit: Limit) -> String {
@@ -399,25 +397,25 @@ pub fn limit_text_in(usage: &Usage, limit: Limit, provider: Option<Provider>) ->
     if let Some(why) = does_nothing_text(provider) {
         return why;
     }
+    let used =
+        format!("Local copies of recordings made by the app that you haven't kept use {counted}");
     match limit {
         Limit::SizeCap(cap) => {
             let cap_text = library::size_text(cap);
             if usage.counted > cap {
                 format!(
-                    "The size cap counts {counted}: the local copies of {WHAT}. That is over \
-                     {cap_text}, so the oldest are freed after the next game closes. They stay \
-                     in {cloud}."
+                    "{used}, over your limit of {cap_text}. The oldest are removed from this PC \
+                     after the next game closes, and stay in {cloud}."
                 )
             } else {
                 format!(
-                    "The size cap counts {counted}: the local copies of {WHAT}. Past {cap_text} \
-                     it frees the oldest, which stay in {cloud}."
+                    "{used} of {cap_text}. Past that, the oldest are removed from this PC and \
+                     stay in {cloud}."
                 )
             }
         }
         Limit::FillDisk { disk } => format!(
-            "Fill the disk may free {counted}: the local copies of {WHAT}. It frees the oldest \
-             {}. They stay in {cloud}.",
+            "{used}. The oldest are removed from this PC {}, and stay in {cloud}.",
             when_text(disk)
         ),
     }
@@ -435,32 +433,75 @@ pub fn does_nothing_text(provider: Provider) -> Option<String> {
     })
 }
 
+/// What a rule does first when it needs room, in words, for the setting
+/// that chooses the rule. `None` where no rule runs.
+pub fn rule_text(provider: Option<Provider>) -> Option<String> {
+    match provider {
+        None => {
+            Some("The oldest are deleted first. What you keep with a star is never deleted.".into())
+        }
+        Some(provider) if provider.frees_space() => Some(format!(
+            "The oldest are removed from this PC first, and stay in {}. What you keep with a \
+             star is left out.",
+            provider.name()
+        )),
+        Some(_) => None,
+    }
+}
+
+/// What happens to recordings, and when, once `rule` with new limits is
+/// saved, in words. The size cap waits for a game to close; fill the disk
+/// is looked at at once.
+pub fn apply_text(rule: RetentionRule, provider: Option<Provider>) -> String {
+    if let Some(why) = provider.and_then(does_nothing_text) {
+        return why;
+    }
+    match (rule, provider) {
+        (RetentionRule::SizeCap, None) => {
+            "The oldest recordings over the limit are deleted for good after the next game closes."
+                .into()
+        }
+        (RetentionRule::FillDisk, None) => {
+            "If less than this is free now, the oldest recordings are deleted for good right away."
+                .into()
+        }
+        (RetentionRule::SizeCap, Some(provider)) => format!(
+            "The oldest recordings over the limit are removed from this PC after the next game \
+             closes, and stay in {}.",
+            provider.name()
+        ),
+        (RetentionRule::FillDisk, Some(provider)) => format!(
+            "If less than this is free now, the oldest recordings are removed from this PC right \
+             away, and stay in {}.",
+            provider.name()
+        ),
+    }
+}
+
 /// When fill the disk acts, in words.
 fn when_text(disk: Option<(&str, u32)>) -> String {
     match disk {
         Some((disk, reserve_gb)) => format!("when {disk} has under {reserve_gb} GB free"),
-        None => "when the disk runs short of its free-space reserve".into(),
+        None => "when the disk is nearly full".into(),
     }
 }
 
 fn plain_limit_text(counted: &str, usage: &Usage, limit: Limit) -> String {
+    let used = format!("Recordings made by the app that you haven't kept use {counted}");
     match limit {
         Limit::SizeCap(cap) => {
             let cap_text = library::size_text(cap);
             if usage.counted > cap {
                 format!(
-                    "The size cap counts {counted}: {WHAT}. That is over {cap_text}, so the \
-                     oldest are deleted after the next game closes."
+                    "{used}, over your limit of {cap_text}. The oldest are deleted after the next \
+                     game closes."
                 )
             } else {
-                format!(
-                    "The size cap counts {counted}: {WHAT}. Past {cap_text} it deletes the oldest."
-                )
+                format!("{used} of {cap_text}. Past that, the oldest are deleted.")
             }
         }
         Limit::FillDisk { disk } => {
-            let when = when_text(disk);
-            format!("Fill the disk may delete {counted}: {WHAT}. It deletes the oldest {when}.")
+            format!("{used}. The oldest are deleted {}.", when_text(disk))
         }
     }
 }
@@ -801,13 +842,12 @@ mod tests {
 
         assert_eq!(
             limit_text(&usage, Limit::SizeCap(200 * GIB)),
-            "The size cap counts 150 GB: what the app recorded and you have not kept. Past \
-             200 GB it deletes the oldest."
+            "Recordings made by the app that you haven't kept use 150 GB of 200 GB. Past that, the oldest are deleted."
         );
         assert_eq!(
             limit_text(&usage, Limit::SizeCap(100 * GIB)),
-            "The size cap counts 150 GB: what the app recorded and you have not kept. That is \
-             over 100 GB, so the oldest are deleted after the next game closes."
+            "Recordings made by the app that you haven't kept use 150 GB, over your limit of 100 GB. The oldest are \
+             deleted after the next game closes."
         );
         assert_eq!(
             limit_text(
@@ -816,13 +856,13 @@ mod tests {
                     disk: Some(("D:", 45))
                 }
             ),
-            "Fill the disk may delete 150 GB: what the app recorded and you have not kept. It \
-             deletes the oldest when D: has under 45 GB free."
+            "Recordings made by the app that you haven't kept use 150 GB. The oldest are deleted when D: has under 45 GB \
+             free."
         );
         assert_eq!(
             limit_text(&usage, Limit::FillDisk { disk: None }),
-            "Fill the disk may delete 150 GB: what the app recorded and you have not kept. It \
-             deletes the oldest when the disk runs short of its free-space reserve."
+            "Recordings made by the app that you haven't kept use 150 GB. The oldest are deleted when the disk is nearly \
+             full."
         );
     }
 
@@ -1107,14 +1147,13 @@ mod tests {
         );
         assert_eq!(
             limit_text_in(&usage, size_cap, Some(Provider::OneDrive)),
-            "The size cap counts 150 GB: the local copies of what the app recorded and you \
-             have not kept. Past 200 GB it frees the oldest, which stay in OneDrive."
+            "Local copies of recordings made by the app that you haven't kept use 150 GB of 200 GB. Past that, the \
+             oldest are removed from this PC and stay in OneDrive."
         );
         assert_eq!(
             limit_text_in(&usage, Limit::SizeCap(100 * GIB), Some(Provider::Dropbox)),
-            "The size cap counts 150 GB: the local copies of what the app recorded and you \
-             have not kept. That is over 100 GB, so the oldest are freed after the next game \
-             closes. They stay in Dropbox."
+            "Local copies of recordings made by the app that you haven't kept use 150 GB, over your limit of 100 GB. The \
+             oldest are removed from this PC after the next game closes, and stay in Dropbox."
         );
         assert_eq!(
             limit_text_in(
@@ -1124,14 +1163,35 @@ mod tests {
                 },
                 Some(Provider::OneDrive)
             ),
-            "Fill the disk may free 150 GB: the local copies of what the app recorded and you \
-             have not kept. It frees the oldest when D: has under 45 GB free. They stay in \
-             OneDrive."
+            "Local copies of recordings made by the app that you haven't kept use 150 GB. The oldest are removed from \
+             this PC when D: has under 45 GB free, and stay in OneDrive."
         );
         assert_eq!(
             limit_text_in(&usage, size_cap, Some(Provider::GoogleDrive)),
             "The retention rule does nothing in a Google Drive folder, because deleting a \
              file there deletes it from the cloud."
         );
+    }
+
+    #[test]
+    fn new_limits_say_what_goes_and_when() {
+        let (cap, fill) = (RetentionRule::SizeCap, RetentionRule::FillDisk);
+        assert!(apply_text(cap, None).ends_with("deleted for good after the next game closes."));
+        assert!(apply_text(fill, None).ends_with("deleted for good right away."));
+        for rule in [cap, fill] {
+            let cloud = apply_text(rule, Some(Provider::OneDrive));
+            assert!(cloud.contains("removed from this PC") && !cloud.contains("deleted"));
+            assert_eq!(
+                Some(apply_text(rule, Some(Provider::GoogleDrive))),
+                does_nothing_text(Provider::GoogleDrive)
+            );
+        }
+        assert!(rule_text(None).unwrap().contains("deleted first"));
+        assert!(
+            !rule_text(Some(Provider::Dropbox))
+                .unwrap()
+                .contains("deleted")
+        );
+        assert_eq!(rule_text(Some(Provider::GoogleDrive)), None);
     }
 }

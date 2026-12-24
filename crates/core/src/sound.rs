@@ -44,6 +44,20 @@ pub enum SoundSource {
     Device { id: String },
 }
 
+/// An app's name from its executable's, as a person would write it:
+/// "Spotify" for `spotify.exe`.
+pub fn app_name(exe: &str) -> String {
+    let name = exe
+        .strip_suffix(".exe")
+        .or(exe.strip_suffix(".EXE"))
+        .unwrap_or(exe);
+    let mut letters = name.chars();
+    match letters.next() {
+        Some(first) => first.to_uppercase().chain(letters).collect(),
+        None => String::new(),
+    }
+}
+
 impl SoundSource {
     /// The four rows every PC has, in the order they are shown.
     pub const STANDARD: [SoundSource; 4] = [
@@ -60,11 +74,7 @@ impl SoundSource {
             SoundSource::Game => "Game".into(),
             SoundSource::VoiceChat => "Voice chat".into(),
             SoundSource::Other => "Other sounds".into(),
-            SoundSource::App { exe } => exe
-                .strip_suffix(".exe")
-                .or(exe.strip_suffix(".EXE"))
-                .unwrap_or(exe)
-                .to_string(),
+            SoundSource::App { exe } => app_name(exe),
             SoundSource::Device { .. } => "Device".into(),
         }
     }
@@ -312,7 +322,7 @@ mod tests {
                 "Deadlock",
                 "Voice chat",
                 "Other sounds",
-                "spotify"
+                "Spotify"
             ]
         );
         assert_eq!(settings.track_of(0), Some(2));
@@ -365,7 +375,7 @@ mod tests {
 
         assert_eq!(settings.rows.len(), 5);
         assert_eq!(settings.rows[4].source, app("spotify.exe"));
-        assert_eq!(settings.rows[4].name, "spotify");
+        assert_eq!(settings.rows[4].name, "Spotify");
     }
 
     #[test]
@@ -409,7 +419,7 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&row).unwrap(),
             "{\"source\":{\"kind\":\"app\",\"exe\":\"spotify.exe\"},\
-             \"name\":\"spotify\",\"level\":100,\"muted\":false}"
+             \"name\":\"Spotify\",\"level\":100,\"muted\":false}"
         );
     }
 

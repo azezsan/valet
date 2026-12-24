@@ -1,7 +1,7 @@
-//! The Audio page: the sound rows a recording holds.
+//! The Sound page: the sound rows a recording holds.
 //!
 //! Each row is one thing to record, with a name, a level from 0 to 200% and
-//! a mute. The four standard rows are always there; a row for an app or for
+//! a switch that is off while the row is muted. The four standard rows are always there; a row for an app or for
 //! a recording device can be added and removed. Unlike the rest of the
 //! settings, a change here is saved and sent to the engine at once, so a
 //! level or a mute is heard in the recording that is running. A level is
@@ -9,31 +9,42 @@
 //!
 //! The rules about the rows are the core's (`recorder_core::sound`).
 
+use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, Global, SharedString, Subscription, Window, div, px};
-use recorder_core::platform;
+use recorder_core::platform::{self, OpenWindow};
 use recorder_core::settings::Draft;
-use recorder_core::sound::{MOST_LEVEL, SoundDevice, SoundSettings, SoundSource};
+use recorder_core::sound::{
+    MOST_LEVEL, SoundDevice, SoundRow, SoundSettings, SoundSource, app_name,
+};
 
+use crate::pages::capture;
 use crate::settings::{SaveError, SettingsStore};
+use crate::ui::{self, Banner, Section, Setting, Tone};
 
 /// The page's name in the sidebar.
-pub const PAGE: &str = "Audio";
+pub const PAGE: &str = "Sound";
 
 // Element ids. A row's controls are its id with the row's place, from 0.
 pub const NAME: &str = "sound-name";
 pub const LEVEL: &str = "sound-level";
 pub const LEVEL_SLIDER: &str = "sound-level-slider";
+/// Said of a row that has no track of its own.
 pub const TRACK: &str = "sound-track";
-pub const MUTE: &str = "sound-mute";
+pub const RECORDED: &str = "sound-recorded";
 pub const REMOVE: &str = "sound-remove";
+/// Shows and hides what can be added.
+pub const ADD_MORE: &str = "sound-add-more";
+/// With the app's place among those that are open.
+pub const OPEN_APP: &str = "sound-open-app";
+pub const ADD_OPEN_APP: &str = "sound-add-open-app";
 pub const NEW_APP: &str = "sound-new-app";
 pub const ADD_APP: &str = "sound-add-app";
 /// With the device's place among those that can be added.
@@ -42,7 +53,7 @@ pub const FIND_DEVICES: &str = "sound-find-devices";
 pub const NOISE: &str = "sound-remove-noise";
 pub const PROBLEM: &str = "sound-problem";
 
-pub const MIX_ONLY: &str = "Full mix only";
+pub const MIX_ONLY: &str = "Mixed in with the rest: only the first five can be changed later.";
 
 /// How far one press of an arrow key moves a level, in percent.
 const LEVEL_STEP: f32 = 5.0;
@@ -67,6 +78,10 @@ pub struct SoundPage {
     rows: Vec<RowControls>,
     new_app: Entity<InputState>,
     devices: Vec<SoundDevice>,
+    /// Whether what can be added is shown, and the windows that were open
+    /// when it was.
+    adding: bool,
+    windows: Vec<OpenWindow>,
     /// Why the last change was not saved.
     problem: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
@@ -82,7 +97,7 @@ struct RowControls {
 
 impl SoundPage {
     pub fn new(store: Entity<SettingsStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let new_app = cx.new(|cx| InputState::new(window, cx).placeholder("spotify.exe"));
+        let new_app = cx.new(|cx| InputState::new(window, cx).placeholder("Spotify"));
         let _subscriptions = vec![
             cx.observe(&store, |_, _, cx| cx.notify()),
             cx.subscribe_in(&new_app, window, |this, _, event, window, cx| {
@@ -96,6 +111,8 @@ impl SoundPage {
             rows: Vec::new(),
             new_app,
             devices: devices(cx),
+            adding: false,
+            windows: Vec::new(),
             problem: None,
             _subscriptions,
         };
@@ -223,11 +240,182 @@ impl SoundPage {
     }
 }
 
+impl SoundPage {
+    /// One thing that is recorded: its name, its level, and whether it is
+    /// recorded at all.
+    fn row(
+        &self,
+        index: usize,
+        row: &SoundRow,
+        on_a_track: bool,
+        controls: &RowControls,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let muted = cx.theme().muted_foreground;
+        let level = controls.level.read(cx).value().end().round();
+        let icon = match &row.source {
+            SoundSource::Microphone | SoundSource::Device { .. } => IconName::Mic,
+            SoundSource::Game => IconName::Gamepad2,
+            SoundSource::VoiceChat => IconName::MessagesSquare,
+            SoundSource::Other => IconName::Volume2,
+            SoundSource::App { .. } => IconName::AppWindow,
+        };
+        let remove = Button::new((REMOVE, index))
+            .ghost()
+            .small()
+            .icon(IconName::X)
+            .tooltip("Remove")
+            .accessibility_label("Remove")
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.change(cx, |sound| {
+                    sound.remove(index);
+                });
+            }));
+        let line = h_flex()
+            .w_full()
+            .gap_3()
+            .child(
+                Icon::new(icon)
+                    .size_5()
+                    .flex_shrink_0()
+                    .text_color(match row.muted {
+                        true => muted.opacity(0.5),
+                        false => muted,
+                    }),
+            )
+            // Reads as a name and is typed in where it stands.
+            .child(
+                div().w(px(170.)).flex_shrink_0().child(
+                    Input::new(&controls.name)
+                        .id((NAME, index))
+                        .appearance(false),
+                ),
+            )
+            .child(
+                div()
+                    .id((LEVEL_SLIDER, index))
+                    .test_support()
+                    .flex_1()
+                    .min_w(px(80.))
+                    .child(Slider::new(&controls.level).disabled(row.muted)),
+            )
+            .child(
+                div().w(px(44.)).flex_shrink_0().text_right().child(
+                    Label::new(format!("{level}%"))
+                        .id((LEVEL, index))
+                        .text_sm()
+                        .text_color(muted),
+                ),
+            )
+            .child(
+                Switch::new((RECORDED, index))
+                    .accessibility_label(format!("Record {}", row.name))
+                    .checked(!row.muted)
+                    .on_change(cx.listener(move |this, recorded: &bool, _, cx| {
+                        let muted = !*recorded;
+                        this.change(cx, |sound| sound.rows[index].muted = muted);
+                    })),
+            )
+            .children(row.source.is_added().then_some(remove));
+        v_flex()
+            .w_full()
+            .gap_1()
+            .child(line)
+            .children((!on_a_track).then(|| {
+                Label::new(MIX_ONLY)
+                    .id((TRACK, index))
+                    .text_xs()
+                    .text_color(muted)
+            }))
+    }
+
+    /// The apps that can get a row: those open now, and any by name.
+    fn apps_to_add(&self, saved: &SoundSettings, cx: &Context<Self>) -> Section {
+        let have: Vec<String> = saved
+            .rows
+            .iter()
+            .filter_map(|row| match &row.source {
+                SoundSource::App { exe } => Some(exe.clone()),
+                _ => None,
+            })
+            .collect();
+        let open = capture::open_apps(&self.windows, &have)
+            .into_iter()
+            .enumerate()
+            .map(|(place, app)| {
+                let exe = app.exe.clone();
+                capture::app_row(app_name(&app.exe), (OPEN_APP, place), Some(app.title), cx).child(
+                    Button::new((ADD_OPEN_APP, place))
+                        .label("Add")
+                        .small()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.change(cx, |sound| {
+                                sound.add_app(&exe);
+                            });
+                        })),
+                )
+            });
+        let by_name = Setting::new("Not open right now?")
+            .help("Type the name of its program.")
+            .control(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(px(170.))
+                            .child(Input::new(&self.new_app).id(NEW_APP)),
+                    )
+                    .child(
+                        Button::new(ADD_APP)
+                            .label("Add")
+                            .on_click(cx.listener(|this, _, window, cx| this.add_app(window, cx))),
+                    ),
+            );
+        Section::new("Add an app").rows(open).row(by_name)
+    }
+
+    fn devices_section(&self, cx: &Context<Self>) -> Section {
+        let to_add = self.devices_to_add(cx);
+        let none = to_add.is_empty().then(|| {
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child("No other microphone is connected.")
+        });
+        let rows = to_add.into_iter().enumerate().map(|(place, device)| {
+            let name = device.name.clone();
+            let add = Button::new((ADD_DEVICE, place))
+                .label("Add")
+                .small()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.change(cx, |sound| {
+                        sound.add_device(&device);
+                    });
+                }));
+            Setting::new(name).icon(IconName::Mic).control(add)
+        });
+        let again = Setting::new("Just plugged it in?").control(
+            Button::new(FIND_DEVICES)
+                .ghost()
+                .small()
+                .icon(IconName::RefreshCw)
+                .label("Look again")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.devices = devices(cx);
+                    cx.notify();
+                })),
+        );
+        Section::new("Add a microphone")
+            .rows(rows)
+            .rows(none)
+            .row(again)
+    }
+}
+
 impl Render for SoundPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_rows(window, cx);
         let saved = self.saved(cx);
-        let muted_text = cx.theme().muted_foreground;
 
         let rows = saved
             .rows
@@ -235,144 +423,68 @@ impl Render for SoundPage {
             .zip(&self.rows)
             .enumerate()
             .map(|(index, (row, controls))| {
-                let track = match saved.track_of(index) {
-                    Some(track) => format!("Track {track}"),
-                    None => MIX_ONLY.to_string(),
-                };
-                let level = controls.level.read(cx).value().end().round();
-                v_flex()
-                    .gap_1()
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(Input::new(&controls.name).id((NAME, index))),
-                            )
-                            .child(
-                                Label::new(track)
-                                    .id((TRACK, index))
-                                    .text_sm()
-                                    .text_color(muted_text),
-                            )
-                            .child(
-                                Switch::new((MUTE, index))
-                                    .label("Mute")
-                                    .checked(row.muted)
-                                    .on_change(cx.listener(move |this, muted: &bool, _, cx| {
-                                        let muted = *muted;
-                                        this.change(cx, |sound| sound.rows[index].muted = muted);
-                                    })),
-                            )
-                            .when(row.source.is_added(), |line| {
-                                line.child(
-                                    Button::new((REMOVE, index))
-                                        .ghost()
-                                        .small()
-                                        .label("Remove")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.change(cx, |sound| {
-                                                sound.remove(index);
-                                            });
-                                        })),
-                                )
-                            }),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_3()
-                            .items_center()
-                            .child(
-                                div()
-                                    .id((LEVEL_SLIDER, index))
-                                    .test_support()
-                                    .flex_1()
-                                    .child(Slider::new(&controls.level).disabled(row.muted)),
-                            )
-                            .child(div().w(px(48.)).child(
-                                Label::new(format!("{level}%")).id((LEVEL, index)).text_sm(),
-                            )),
-                    )
+                self.row(index, row, saved.track_of(index).is_some(), controls, cx)
             });
+        let mix = Section::untitled().rows(rows);
 
-        let add_app = h_flex()
-            .gap_2()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(Input::new(&self.new_app).id(NEW_APP)),
-            )
-            .child(
-                Button::new(ADD_APP)
-                    .outline()
-                    .label("Add app")
-                    .on_click(cx.listener(|this, _, window, cx| this.add_app(window, cx))),
-            );
+        let noise = Section::new("Microphone").row(
+            Setting::new("Remove background noise")
+                .help("Takes out fans, keyboards and other steady sounds.")
+                .control(
+                    Switch::new(NOISE)
+                        .accessibility_label("Remove background noise")
+                        .checked(saved.remove_microphone_noise)
+                        .on_change(cx.listener(|this, on: &bool, _, cx| {
+                            let on = *on;
+                            this.change(cx, |sound| sound.remove_microphone_noise = on);
+                        })),
+                ),
+        );
 
-        let to_add = self.devices_to_add(cx);
-        let add_devices = v_flex()
+        let more = v_flex()
             .gap_2()
-            .children(to_add.into_iter().enumerate().map(|(place, device)| {
-                let label = format!("Add {}", device.name);
-                Button::new((ADD_DEVICE, place))
-                    .outline()
-                    .label(label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.change(cx, |sound| {
-                            sound.add_device(&device);
-                        });
-                    }))
-            }))
+            .items_start()
             .child(
-                Button::new(FIND_DEVICES)
+                Button::new(ADD_MORE)
                     .ghost()
                     .small()
-                    .label("Look for devices again")
+                    .icon(match self.adding {
+                        true => IconName::ChevronDown,
+                        false => IconName::Plus,
+                    })
+                    .label("Add an app or another microphone")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.devices = devices(cx);
+                        this.adding = !this.adding;
+                        this.windows = capture::open_windows(cx);
                         cx.notify();
                     })),
-            );
+            )
+            .when(self.adding, |part| {
+                part.child(
+                    v_flex()
+                        .w_full()
+                        .gap_4()
+                        .child(self.apps_to_add(&saved, cx))
+                        .child(self.devices_section(cx)),
+                )
+            });
 
-        let noise = Switch::new(NOISE)
-            .label("Remove background noise from the microphone")
-            .checked(saved.remove_microphone_noise)
-            .on_change(cx.listener(|this, on: &bool, _, cx| {
-                let on = *on;
-                this.change(cx, |sound| sound.remove_microphone_noise = on);
-            }));
-
-        let hint = |text: &'static str| div().text_sm().text_color(muted_text).child(text);
-        let page = v_flex()
-            .gap_3()
-            .p_6()
-            .child(hint(
-                "Track 1 of a recording is the full mix. Each of the first five rows also \
-                 gets a track of its own, named after the row. Changes apply right away.",
-            ))
-            .children(rows)
-            .children(self.problem.clone().map(|problem| {
-                Label::new(problem)
-                    .id(PROBLEM)
-                    .text_sm()
-                    .text_color(cx.theme().danger)
-            }))
-            .child(noise)
-            .child(hint(
-                "Add an app by the name of its program, to record its sound in a row of its own.",
-            ))
-            .child(add_app)
-            .child(hint("A second microphone or another recording device:"))
-            .child(add_devices);
-        div()
-            .id("sound-fields")
-            .size_full()
-            .overflow_y_scroll()
-            .child(page)
+        let problem = self.problem.clone().map(|problem| {
+            Banner::new(Tone::Problem, Label::new(problem).id(PROBLEM)).into_any_element()
+        });
+        let parts = problem.into_iter().chain([
+            mix.into_any_element(),
+            more.into_any_element(),
+            noise.into_any_element(),
+        ]);
+        ui::page(
+            "sound-fields",
+            PAGE,
+            "What is heard in your recordings, and how loud. Each sound is kept on its own, so \
+             you can still change it when you edit.",
+            cx,
+            parts.collect(),
+        )
     }
 }
 
@@ -383,7 +495,6 @@ mod tests {
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{ElementId, TestAppContext, WindowOptions};
     use recorder_core::settings::Settings;
-    use recorder_core::sound::SoundRow;
 
     use super::*;
     use crate::engine::EngineRequest;
@@ -514,19 +625,15 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn the_four_standard_rows_are_shown_with_their_tracks(cx: &mut TestAppContext) {
+    fn the_four_standard_rows_are_shown(cx: &mut TestAppContext) {
         let f = Fixture::new(SoundSettings::default(), cx);
 
         let names: Vec<_> = (0..4usize)
             .map(|row| f.shown((NAME, row), cx).unwrap())
             .collect();
         assert_eq!(names, ["Microphone", "Game", "Voice chat", "Other sounds"]);
-        let tracks: Vec<_> = (0..4usize)
-            .map(|row| f.shown((TRACK, row), cx).unwrap())
-            .collect();
-        assert_eq!(tracks, ["Track 2", "Track 3", "Track 4", "Track 5"]);
         assert_eq!(f.shown((LEVEL, 1usize), cx).as_deref(), Some("100%"));
-        assert!(!f.checked((MUTE, 1usize), cx));
+        assert!(f.checked((RECORDED, 1usize), cx));
         assert_eq!(f.shown((REMOVE, 0usize), cx), None, "a standard row stays");
     }
 
@@ -534,9 +641,9 @@ mod tests {
     fn a_mute_is_saved_and_reaches_the_engine_at_once(cx: &mut TestAppContext) {
         let f = Fixture::new(SoundSettings::default(), cx);
 
-        f.click((MUTE, 2usize), cx);
+        f.click((RECORDED, 2usize), cx);
 
-        assert!(f.checked((MUTE, 2usize), cx));
+        assert!(!f.checked((RECORDED, 2usize), cx));
         let saved = f.saved(cx);
         assert!(saved.rows[2].muted);
         assert_eq!(f.applied(), [saved]);
@@ -592,6 +699,7 @@ mod tests {
     fn an_app_is_added_as_a_row_and_can_be_removed_again(cx: &mut TestAppContext) {
         let f = Fixture::new(SoundSettings::default(), cx);
 
+        f.click(ADD_MORE, cx);
         f.type_into(NEW_APP, "Spotify", cx);
         f.click(ADD_APP, cx);
 
@@ -602,8 +710,8 @@ mod tests {
                 exe: "spotify.exe".into()
             }
         );
-        assert_eq!(f.shown((NAME, 4usize), cx).as_deref(), Some("spotify"));
-        assert_eq!(f.shown((TRACK, 4usize), cx).as_deref(), Some("Track 6"));
+        assert_eq!(f.shown((NAME, 4usize), cx).as_deref(), Some("Spotify"));
+        assert_eq!(f.shown((TRACK, 4usize), cx), None, "it has its own track");
         assert_eq!(
             f.shown(NEW_APP, cx).as_deref(),
             Some(""),
@@ -617,13 +725,44 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn an_app_that_is_open_is_added_with_its_button(cx: &mut TestAppContext) {
+        let f = Fixture::new(SoundSettings::default(), cx);
+        cx.update(|cx| {
+            cx.set_global(capture::OpenApps::new(|| {
+                vec![OpenWindow {
+                    id: 1,
+                    pid: 7,
+                    exe: "Spotify.exe".into(),
+                    title: "A song".into(),
+                    class: "Window".into(),
+                    minimised: false,
+                    in_front: false,
+                }]
+            }));
+        });
+        assert_eq!(f.shown((OPEN_APP, 0usize), cx), None, "not until asked for");
+
+        f.click(ADD_MORE, cx);
+        assert_eq!(f.shown((OPEN_APP, 0usize), cx).as_deref(), Some("Spotify"));
+        f.click((ADD_OPEN_APP, 0usize), cx);
+
+        assert_eq!(
+            f.saved(cx).rows[4].source,
+            SoundSource::App {
+                exe: "spotify.exe".into()
+            }
+        );
+        assert_eq!(f.shown((OPEN_APP, 0usize), cx), None, "it has a row now");
+    }
+
+    #[gpui_kit::test]
     fn a_sixth_row_is_said_to_be_in_the_full_mix_only(cx: &mut TestAppContext) {
         let mut sound = SoundSettings::default();
         sound.add_app("spotify.exe");
         sound.add_app("chrome.exe");
         let f = Fixture::new(sound, cx);
 
-        assert_eq!(f.shown((TRACK, 4usize), cx).as_deref(), Some("Track 6"));
+        assert_eq!(f.shown((TRACK, 4usize), cx), None);
         assert_eq!(f.shown((TRACK, 5usize), cx).as_deref(), Some(MIX_ONLY));
     }
 
@@ -631,6 +770,7 @@ mod tests {
     fn a_recording_device_is_added_under_its_name_and_offered_once(cx: &mut TestAppContext) {
         let f = Fixture::new(SoundSettings::default(), cx);
 
+        f.click(ADD_MORE, cx);
         f.click((ADD_DEVICE, 1usize), cx);
 
         let saved = f.saved(cx);
@@ -665,13 +805,13 @@ mod tests {
         let f = Fixture::new(SoundSettings::default(), cx);
         f.store.update(cx, |store, _| store.path = None);
 
-        f.click((MUTE, 0usize), cx);
+        f.click((RECORDED, 0usize), cx);
 
         assert_eq!(
             f.shown(PROBLEM, cx).as_deref(),
             Some("The app has no folder to keep its settings in.")
         );
-        assert!(!f.checked((MUTE, 0usize), cx));
+        assert!(f.checked((RECORDED, 0usize), cx));
         assert!(f.applied().is_empty());
     }
 }

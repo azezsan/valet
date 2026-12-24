@@ -112,7 +112,7 @@ fn the_colours_tile_opens_a_panel_of_thirteen_looks_a_strength_and_the_manual_sl
     click(COLOURS, cx);
 
     assert!(is_shown(PANEL, cx));
-    assert_eq!(shown(WHOSE, cx), "Whole video");
+    assert_eq!(shown(WHOSE, cx), "For the whole video");
     assert_eq!(LOOKS.len(), 13);
     for look in LOOKS {
         assert_eq!(label(look_id(Some(look)), cx), look.name());
@@ -156,7 +156,7 @@ fn a_look_shows_in_the_preview_at_once_and_is_one_undo_step(cx: &mut TestAppCont
     click(REDO, cx);
     until_preview_is(RED_AS_GREY, cx);
 
-    // No look takes it away again.
+    // None takes it away again.
     click(look_id(None), cx);
     until_preview_is(RED, cx);
 }
@@ -210,7 +210,7 @@ fn with_a_part_chosen_the_colours_are_that_part_s_alone(cx: &mut TestAppContext)
     until_preview_is(BLUE, cx);
     click(part_id(0), cx);
     click(COLOURS, cx);
-    assert_eq!(shown(WHOSE, cx), "This part");
+    assert_eq!(shown(WHOSE, cx), "For the chosen part");
 
     click(look_id(Some(Look::BlackAndWhite)), cx);
 
@@ -223,10 +223,10 @@ fn with_a_part_chosen_the_colours_are_that_part_s_alone(cx: &mut TestAppContext)
 
     // The other part, and the whole video, have no look.
     click(part_id(1), cx);
-    assert_eq!(shown(WHOSE, cx), "This part");
+    assert_eq!(shown(WHOSE, cx), "For the chosen part");
     assert!(is_look_chosen(None, cx));
     click(part_id(1), cx);
-    assert_eq!(shown(WHOSE, cx), "Whole video");
+    assert_eq!(shown(WHOSE, cx), "For the whole video");
     assert!(is_look_chosen(None, cx));
 
     // Reset gives the part the video's colours back.

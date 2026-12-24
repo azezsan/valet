@@ -42,6 +42,8 @@ mod settings;
 mod share;
 mod site_window;
 mod tray;
+// How it all looks.
+mod ui;
 mod update;
 // The picture viewer (#41).
 mod viewer;
@@ -59,6 +61,10 @@ mod look_back;
 
 // Posting to sites and their accounts (#53).
 mod posting;
+
+// Pictures of the window for a person to look at.
+#[cfg(all(test, target_os = "macos"))]
+mod pictures;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -202,7 +208,7 @@ fn main() -> ExitCode {
     }
 
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(ui::Assets)
         // Closing the window must leave the tray and the engine running.
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx| {

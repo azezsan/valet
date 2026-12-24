@@ -1,4 +1,4 @@
-//! Notices: what the Status page says when something is wrong with
+//! Notices: what the top of the window says when something is wrong with
 //! recording. Only one shows at a time, the most important.
 //!
 //! **To add a notice**, add a variant to [`Notice`] at its place in the
@@ -18,7 +18,7 @@ use std::path::Path;
 
 use crate::platform;
 
-/// Something wrong with recording, for the Status page. The variants are in
+/// Something wrong with recording, for the banner at the top of the window. The variants are in
 /// order of importance, the most important first: that order is the one the
 /// page follows, so a new notice goes where it belongs, not at the end.
 ///
@@ -57,7 +57,7 @@ pub enum Notice {
 }
 
 impl Notice {
-    /// The notice in words, for the Status page.
+    /// The notice in words, for the banner at the top of the window.
     pub fn text(&self) -> String {
         match self {
             Self::RecorderDown { why } => {
@@ -89,7 +89,7 @@ impl Notice {
             }
             Self::NoHdr { why } => match why {
                 NoHdr::H264 => "HDR is on, and recordings are made without it: H.264 cannot \
-                                hold HDR. Choose HEVC or AV1 on the Quality page."
+                                hold HDR. Choose HEVC or AV1 under Advanced on the Recording page."
                     .into(),
                 NoHdr::Screen => "HDR is on, and the recording is made without it: the screen \
                                   is not in Windows HDR."
@@ -192,10 +192,10 @@ pub fn running_on_this_pc() -> Vec<OtherRecorder> {
 }
 
 /// Which other recorders the user was told about, and which of them the
-/// Status page shows now.
+/// window shows now.
 ///
 /// Each is told once ever: the first time it is seen while no game runs,
-/// the activity says so and the Status page shows it for as long as it
+/// the activity says so and the top of the window shows it for as long as it
 /// keeps running, until the app closes. After that it is never mentioned
 /// again, in this run or a later one. One first seen while a game runs
 /// waits for the game to close.
@@ -265,7 +265,7 @@ impl OtherRecorders {
         told_someone
     }
 
-    /// The notices for the Status page.
+    /// The notices for the banner at the top of the window.
     pub fn notices(&self) -> Vec<Notice> {
         self.showing
             .iter()
