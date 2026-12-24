@@ -4290,6 +4290,37 @@ mod tests {
         assert_whole_when_maximized(viewer::PICTURE, viewer::SCREEN, cx);
     }
 
+    // The tray's "Share last" can open the share panel at any time.
+    #[gpui_kit::test]
+    fn the_viewer_s_top_bar_is_empty_while_the_share_panel_is_over_it(cx: &mut TestAppContext) {
+        let f = Fixture::new();
+        f.put_screenshot("a.png", HOUR);
+        let video = f.put_video("b.mp4", HOUR * 2);
+        f.start(cx);
+        click(card_id(0), cx);
+        until("showed the picture", cx, |cx| is_shown(viewer::PICTURE, cx));
+        let picture = |cx: &mut TestAppContext| {
+            let window = cx.windows()[0];
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.find(viewer::PICTURE).bounds()
+            })
+            .unwrap()
+        };
+        let alone = picture(cx);
+
+        cx.update(|cx| crate::share::open(video, cx));
+
+        until("opened the share panel", cx, |cx| {
+            is_shown(crate::share::PANEL, cx)
+        });
+        assert!(!is_shown(viewer::BACK, cx));
+        assert_eq!(picture(cx), alone);
+
+        click(crate::share::CLOSE, cx);
+        assert!(is_shown(viewer::BACK, cx));
+    }
+
     #[gpui_kit::test]
     fn two_quick_clicks_on_next_are_no_double_click_on_the_picture(cx: &mut TestAppContext) {
         let f = Fixture::new();

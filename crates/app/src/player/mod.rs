@@ -872,6 +872,11 @@ impl Render for PlayerView {
         let controls_shown = self.stirred || !playing || self.seeking;
         if !controls_shown {
             self.seek_hover = None;
+            // A button that Tab went to is about to go with its bar, and
+            // the keys would then reach nothing.
+            if self.focus.contains_focused(window, cx) {
+                window.focus(&self.focus, cx);
+            }
         }
         if full_screen && !controls_shown && !self.pointer_hidden {
             self.pointer_hidden = true;

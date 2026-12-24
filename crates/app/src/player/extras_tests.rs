@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use gpui_kit::test::{TestEventExt, TestQueryExt, TestWindowExt};
 use gpui_kit::{MouseButton, TestAppContext};
+use recorder_core::engine::ClipNews;
 use recorder_media::testing::{TestCodec, TestVideo};
 
 use super::tests::{in_window, is_shown, name, paused_on_a_long_video, play, press, time, until};
@@ -15,6 +16,7 @@ use super::*;
 use crate::app::AppEvent;
 use crate::app::tests::{click, send, shown, start_app, start_app_with, try_shown};
 use crate::library::LibraryFiles;
+use crate::pages::instant_replay::CONFIRMATION;
 use crate::settings::SettingsStore;
 
 /// Opens the menu of sound tracks and chooses the entry `choice`.
@@ -186,6 +188,15 @@ fn save_this_picture_writes_the_picture_on_show_beside_the_video(cx: &mut TestAp
         .to_string_lossy()
         .into_owned();
     assert_eq!(shown(SAID, cx), format!("Saved as {file_name}"));
+    // A clip saved in the same moment says so under it, not over it.
+    let clip = ClipNews::Saved {
+        file: game.join("Deadlock 2026-12-01 10-05-00.mp4"),
+    };
+    send(&events, AppEvent::Clip(clip), cx);
+    in_window(cx, |window, _| {
+        let confirmation = window.find(CONFIRMATION).bounds();
+        assert!(confirmation.top() >= window.find(SAID).bounds().bottom());
+    });
     // Named like a screenshot: the game, then the date and time.
     let stem = file_name.strip_suffix(".png").unwrap();
     let named = recorder_core::recording_name::read(stem).expect("a dated name");

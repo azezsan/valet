@@ -529,6 +529,29 @@ fn the_bars_hide_when_the_mouse_rests_while_playing(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_keys_go_on_working_when_the_button_that_has_them_hides_with_its_bar(
+    cx: &mut TestAppContext,
+) {
+    let _file = paused_on_a_long_video(cx);
+    // How the button got the keyboard: by a click, or by Tab.
+    let ways: [fn(&mut TestAppContext); 3] = [
+        |cx| click(MUTE, cx),
+        |cx| click(KEEP, cx),
+        |cx| press("tab", cx),
+    ];
+    for (way, take) in ways.into_iter().enumerate() {
+        press("space", cx);
+        take(cx);
+        rest(cx);
+        assert!(!is_shown(TOP_BAR, cx));
+
+        press("space", cx);
+
+        assert_eq!(name(PLAY, cx), "Play", "way {way}");
+    }
+}
+
+#[gpui_kit::test]
 fn the_floating_bar_stays_while_the_video_is_paused(cx: &mut TestAppContext) {
     let _file = paused_on_a_long_video(cx);
 

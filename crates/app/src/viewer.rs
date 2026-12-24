@@ -146,6 +146,9 @@ pub struct PictureView {
     open: Option<Open>,
     /// The viewer was just opened and has not taken the keyboard yet.
     wants_focus: bool,
+    /// Something is open over the viewer, and the window has its own title
+    /// bar again.
+    covered: bool,
     /// Counts the pictures opened, so that what was read or said for an
     /// earlier one is not taken for this one's.
     opened: u64,
@@ -201,11 +204,19 @@ impl PictureView {
             focus: cx.focus_handle(),
             open: None,
             wants_focus: false,
+            covered: false,
             opened: 0,
             _subscriptions: subscriptions,
         };
         view.take_asked(&asked, cx);
         view
+    }
+
+    /// Tells the viewer, before it is drawn, whether something is open over
+    /// it. Its top bar is then empty, because the window draws its own title
+    /// bar there.
+    pub fn set_covered(&mut self, covered: bool) {
+        self.covered = covered;
     }
 
     /// The file of the picture in the viewer, if one is open.
@@ -569,10 +580,13 @@ impl Render for PictureView {
                     .label("Copy")
                     .on_click(ask(ViewerRequest::Copy)),
             );
+        // As high when it is empty, so that the picture stays where it is.
+        let header = (!self.covered).then(|| ui::header(back, title, buttons, window));
         let top_bar = div()
             .flex_shrink_0()
+            .h(ui::HEADER_HEIGHT)
             .bg(cx.theme().title_bar)
-            .child(ui::header(back, title, buttons, window));
+            .children(header);
 
         let shown = match (&open.full, &open.small) {
             (Some(full), _) => Some((PICTURE, full.clone())),

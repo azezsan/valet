@@ -554,8 +554,8 @@ impl MainWindow {
 
     /// Whether the view in front is the player or the viewer, whose top bar
     /// is then the window's title bar. What opens over them has none and
-    /// leaves theirs out of reach, which the player is told here, because it
-    /// then draws no top bar.
+    /// leaves theirs out of reach, which both are told here, because they
+    /// then draw none.
     fn view_in_front_has_the_title_bar(&self, cx: &mut Context<Self>) -> bool {
         let over_both = self.editor.read(cx).is_open()
             || self.picture_editor.read(cx).is_open()
@@ -564,6 +564,8 @@ impl MainWindow {
         let viewer = self.viewer.read(cx).showing().is_some();
         self.player
             .update(cx, |player, _| player.set_covered(viewer || over_both));
+        self.viewer
+            .update(cx, |viewer, _| viewer.set_covered(over_both));
         (viewer || self.player.read(cx).playing().is_some()) && !over_both
     }
 
@@ -714,10 +716,11 @@ impl Render for MainWindow {
             // Over the player, a press on it is not a click on the picture.
             div().occlude().child(self.title_bar())
         });
-        // Clear of the top bar of what it is shown over.
+        // Clear of the top bar of what it is shown over, and of what the
+        // player says under it.
         let confirmation = self.confirmation(
             match has_its_own {
-                true => ui::HEADER_HEIGHT + px(12.),
+                true => ui::HEADER_HEIGHT + px(44.),
                 false => px(16.),
             },
             cx,
