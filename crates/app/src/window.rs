@@ -113,6 +113,8 @@ pub struct MainWindow {
     checklist: Entity<Checklist>,
     _checklist_changed: Subscription,
     settings: Entity<SettingsPage>,
+    /// Whether something covered the pages when they were last drawn.
+    covered: bool,
     /// Drawn over the sidebar and the page while a video is open.
     player: Entity<PlayerView>,
     _asked_in_the_player: Subscription,
@@ -312,6 +314,7 @@ impl MainWindow {
             _checklist_changed: cx.observe(&checklist, |_, _, cx| cx.notify()),
             checklist,
             settings: settings_page,
+            covered: false,
             player,
             _asked_in_the_player: asked_in_the_player,
             viewer,
@@ -544,6 +547,31 @@ impl MainWindow {
             || self.picture_editor.read(cx).is_open()
     }
 
+    /// Carries over from the pages to what covers them, and back. Whatever
+    /// closed the last thing over them, the pages have the keyboard again
+    /// and never fill the screen: they have no way out of it.
+    fn cover_or_uncover(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let covered = self.pages_are_covered(cx);
+        if covered == std::mem::replace(&mut self.covered, covered) {
+            return covered;
+        }
+        if covered {
+            // The cards are not drawn under it, so they do not hear that
+            // the pointer has left them. Not during this draw, where the
+            // window cannot give back a hover preview's picture.
+            let library = self.library.clone();
+            cx.defer(move |cx| library.update(cx, LibraryPage::covered));
+        } else {
+            // Before the page and the share panel are drawn: the one that
+            // wants the keyboard takes it then.
+            window.blur(cx);
+            if window.is_fullscreen() {
+                window.toggle_fullscreen();
+            }
+        }
+        covered
+    }
+
     /// What became of the last save of a clip, for a few seconds.
     fn confirmation(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let said = self.confirmation.read(cx).said.clone()?;
@@ -628,6 +656,7 @@ fn heading(text: &'static str, cx: &App) -> impl IntoElement {
 
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let covered = self.cover_or_uncover(window, cx);
         let page = match self.shown {
             None => self.library.clone().into(),
             Some(place) => self.pages[place].view.clone(),
@@ -654,7 +683,7 @@ impl Render for MainWindow {
             .child(content);
         // What covers the pages whole is drawn at every picture of a video:
         // the cards under it are not drawn with it.
-        let pages = (!self.pages_are_covered(cx)).then_some(pages);
+        let pages = (!covered).then_some(pages);
         // A video that fills the screen has no title bar over it.
         let title_bar = (!window.is_fullscreen()).then(|| self.title_bar());
         v_flex()

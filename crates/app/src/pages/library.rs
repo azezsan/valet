@@ -685,7 +685,7 @@ impl LibraryPage {
             self.edit_the_download = false;
             self.download_and_play(file, title, cx);
         } else if item.kind.is_video() {
-            viewer::make_way(cx);
+            viewer::close(cx);
             let video = player::Video {
                 path: item.path.clone(),
                 title: item.title.clone(),
@@ -696,7 +696,7 @@ impl LibraryPage {
             };
             player::play(video, cx);
         } else {
-            player::make_way(cx);
+            player::close(cx);
             let picture = viewer::Picture {
                 path: item.path.clone(),
                 title: item.title.clone(),
@@ -1194,6 +1194,14 @@ impl LibraryPage {
                 cx.notify();
             });
         }));
+    }
+
+    /// Something covers the page: no card is under the pointer any more,
+    /// and nothing plays unseen.
+    pub fn covered(&mut self, cx: &mut Context<Self>) {
+        self.hovered = None;
+        self.stop_the_hover_preview(cx);
+        cx.notify();
     }
 
     /// Stops the hover preview: the page scrolled, a button was pressed,
@@ -2158,7 +2166,13 @@ impl Render for LibraryPage {
                     || page.search.as_ref().is_some_and(|(search, _)| {
                         search.read(cx).focus_handle(cx).is_focused(window)
                     });
-                if !typing && page.selection_key(key, cx) {
+                // The keys in an open menu are the menu's: a Delete there
+                // is not about the cards selected behind it.
+                let in_a_menu = window
+                    .context_stack()
+                    .iter()
+                    .any(|context| context.contains("PopupMenu"));
+                if !typing && !in_a_menu && page.selection_key(key, cx) {
                     cx.stop_propagation();
                 }
                 if key.key == "f" && key.modifiers.secondary(cx) {
@@ -3343,6 +3357,85 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn leaving_an_editor_that_fills_the_screen_brings_the_library_back_as_it_was(
+        cx: &mut TestAppContext,
+    ) {
+        let f = Fixture::new();
+        f.put_screenshot("Deadlock/a.png", HOUR);
+        f.put_video("Deadlock/b.mp4", 2 * HOUR);
+        f.start(cx);
+        let full_screen = |cx: &mut TestAppContext| act(cx, |window, _| window.is_fullscreen());
+
+        let editors = [
+            (crate::editor::picture::EDITOR, crate::editor::picture::BACK),
+            (crate::editor::EDITOR, crate::editor::BACK),
+        ];
+        for (place, (editor, back)) in editors.into_iter().enumerate() {
+            click_on_card(place, edit_id(place), cx);
+            until("opened the editor", cx, |cx| is_shown(editor, cx));
+            press("f", cx);
+            assert!(full_screen(cx));
+
+            click(back, cx);
+
+            assert!(!is_shown(editor, cx));
+            assert!(!full_screen(cx), "no way out of full screen is left");
+            // The cards have the keyboard again.
+            press("secondary-a", cx);
+            assert!(shown(BAR_TEXT, cx).starts_with("2 selected"));
+            press("escape", cx);
+            assert!(!is_shown(BAR_TEXT, cx));
+        }
+    }
+
+    #[gpui_kit::test]
+    fn an_editor_opened_from_the_full_screen_player_goes_back_to_it(cx: &mut TestAppContext) {
+        let f = Fixture::new();
+        f.put_video("Deadlock/a.mp4", HOUR);
+        f.start(cx);
+        click(card_id(0), cx);
+        press("f", cx);
+        press("e", cx);
+        assert!(is_shown(crate::editor::EDITOR, cx));
+
+        click(crate::editor::BACK, cx);
+
+        assert!(is_shown(player::PLAYER, cx));
+        assert!(act(cx, |window, _| window.is_fullscreen()));
+    }
+
+    #[gpui_kit::test]
+    fn a_card_is_not_under_the_pointer_any_more_after_the_player(cx: &mut TestAppContext) {
+        let f = Fixture::new();
+        f.put_video("Deadlock/a.mp4", HOUR);
+        f.start(cx);
+        hover(0, cx);
+        assert!(is_shown(select_id(0), cx));
+
+        click(card_id(0), cx);
+        click(player::BACK, cx);
+
+        assert!(!is_shown(select_id(0), cx));
+        press("f2", cx);
+        assert!(!is_shown(rename_id(0), cx));
+    }
+
+    #[gpui_kit::test]
+    fn delete_in_an_open_menu_is_not_about_the_selection_behind_it(cx: &mut TestAppContext) {
+        let f = Fixture::new();
+        f.put("Deadlock/a.mp4", HOUR);
+        f.put("Deadlock/b.mp4", 2 * HOUR);
+        f.start(cx);
+        click_on_card(0, select_id(0), cx);
+        act(cx, |window, cx| window.right_click(card_id(1), cx));
+
+        press("delete", cx);
+
+        assert_eq!(names(&f, "Deadlock"), ["a.mp4", "b.mp4"]);
+        assert!(shown(BAR_TEXT, cx).starts_with("1 selected"));
+    }
+
+    #[gpui_kit::test]
     fn select_all_takes_what_the_filter_shows_and_then_clears(cx: &mut TestAppContext) {
         let f = Fixture::new();
         f.put("Deadlock/a.mp4", HOUR);
@@ -3724,6 +3817,27 @@ mod tests {
         hover(place, cx);
         wait(library::REST, cx);
         until("previewing", cx, |cx| previews(place, cx));
+    }
+
+    #[gpui_kit::test]
+    fn nothing_previews_under_the_player(cx: &mut TestAppContext) {
+        let f = Fixture::new();
+        f.put_video("Deadlock/a.mp4", HOUR);
+        f.start(cx);
+
+        // A hand moves the mouse a little between the press and the
+        // release of a click.
+        act(cx, |window, cx| {
+            let on_the_card = window.find(card_id(0)).bounds().center();
+            let beside = on_the_card + point(px(1.), px(0.));
+            window.pointer_down(on_the_card, MouseButton::Left, cx);
+            window.pointer_move(beside, Some(MouseButton::Left), cx);
+            window.pointer_up(beside, MouseButton::Left, cx);
+        });
+        assert!(is_shown(player::PLAYER, cx));
+        wait(library::REST, cx);
+
+        assert!(!cx.update(|cx| cx.has_global::<Previewed>()));
     }
 
     #[gpui_kit::test]
@@ -4111,6 +4225,22 @@ mod tests {
         assert!(full_screen(cx));
         click(viewer::LEAVE_FULL_SCREEN, cx);
         assert!(!full_screen(cx));
+    }
+
+    #[gpui_kit::test]
+    fn two_quick_clicks_on_next_are_no_double_click_on_the_picture(cx: &mut TestAppContext) {
+        let f = Fixture::new();
+        for (hours, name) in (1..).zip(["a", "b", "c"]) {
+            f.put_screenshot(&format!("{name}.png"), hours * HOUR);
+        }
+        f.start(cx);
+        click(card_id(0), cx);
+
+        act(cx, |window, cx| window.double_click(viewer::NEXT, cx));
+
+        assert!(!act(cx, |window, _| window.is_fullscreen()));
+        act(cx, |window, cx| window.double_click(viewer::SCREEN, cx));
+        assert!(act(cx, |window, _| window.is_fullscreen()));
     }
 
     #[gpui_kit::test]

@@ -188,7 +188,6 @@ pub struct Asked(Vec<Ask>);
 enum Ask {
     Play(Video),
     Close,
-    MakeWay,
     /// The item of this file was marked kept, or the mark was taken off.
     Kept(PathBuf, bool),
 }
@@ -209,12 +208,6 @@ fn asked(cx: &mut App) -> Entity<Asked> {
 /// Plays `video` in the player, now or when the window next opens.
 pub fn play(video: Video, cx: &mut App) {
     ask(Ask::Play(video), cx);
-}
-
-/// Closes the player for the picture that takes its place: full screen
-/// stays as it is.
-pub fn make_way(cx: &mut App) {
-    ask(Ask::MakeWay, cx);
 }
 
 /// Closes the player, if a video is open in it.
@@ -294,9 +287,6 @@ pub struct PlayerView {
     /// The pointer's place on the seek bar, from 0 to 1, while it is over
     /// it.
     seek_hover: Option<f32>,
-    /// The player left a video while in full screen without a window at
-    /// hand: the next draw leaves full screen.
-    leave_full_screen: bool,
     _subscriptions: [Subscription; 4],
 }
 
@@ -417,7 +407,6 @@ impl PlayerView {
             usage: Usage::new(),
             seek_bounds: Rc::default(),
             seek_hover: None,
-            leave_full_screen: false,
             _subscriptions: subscriptions,
         };
         view.take_asked(&asked, cx);
@@ -452,13 +441,6 @@ impl PlayerView {
             match ask {
                 Ask::Play(video) => self.open(video, cx),
                 Ask::Close => {
-                    if self.open.is_some() {
-                        self.shut(cx);
-                        self.leave_full_screen = true;
-                        cx.notify();
-                    }
-                }
-                Ask::MakeWay => {
                     self.shut(cx);
                     cx.notify();
                 }
@@ -625,14 +607,9 @@ impl PlayerView {
         .detach();
     }
 
-    /// Closes the player: the library is shown again, and has the
-    /// keyboard.
-    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Closes the player: the window shows its pages again.
+    fn close(&mut self, cx: &mut Context<Self>) {
         self.shut(cx);
-        window.blur(cx);
-        if window.is_fullscreen() {
-            window.toggle_fullscreen();
-        }
         cx.notify();
     }
 
@@ -675,7 +652,7 @@ impl PlayerView {
             }
             Request::FullScreenOrWindow => return window.toggle_fullscreen(),
             Request::Leave if window.is_fullscreen() => return window.toggle_fullscreen(),
-            Request::Leave => return self.close(window, cx),
+            Request::Leave => return self.close(cx),
             Request::Readout => {
                 self.readout = !self.readout;
                 return;
@@ -859,15 +836,11 @@ impl Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_the_clock(window, cx);
         let Some(open) = &self.open else {
-            if std::mem::take(&mut self.leave_full_screen) && window.is_fullscreen() {
-                window.toggle_fullscreen();
-            }
             return div().into_any_element();
         };
         if std::mem::take(&mut self.wants_focus) {
             window.focus(&self.focus, cx);
         }
-        self.leave_full_screen = false;
         let loudness = sound::loudness(cx);
         if (self.volume.read(cx).value().end() - loudness.volume).abs() > 0.004 {
             self.volume.update(cx, |volume, cx| {
@@ -933,7 +906,7 @@ impl Render for PlayerView {
                     .ghost()
                     .icon(IconName::ArrowLeft)
                     .label("Back")
-                    .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             )
             .child(
                 v_flex()

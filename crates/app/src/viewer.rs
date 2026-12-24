@@ -101,7 +101,6 @@ pub struct Asked(Vec<Ask>);
 enum Ask {
     Show(Picture),
     Close,
-    MakeWay,
     /// The item of this file was marked kept, or the mark was taken off.
     Kept(PathBuf, bool),
 }
@@ -131,12 +130,6 @@ pub fn show(picture: Picture, cx: &mut App) {
     ask(Ask::Show(picture), cx);
 }
 
-/// Closes the viewer for the video that takes its place: full screen
-/// stays as it is.
-pub fn make_way(cx: &mut App) {
-    ask(Ask::MakeWay, cx);
-}
-
 /// Closes the viewer, if a picture is open in it.
 pub fn close(cx: &mut App) {
     ask(Ask::Close, cx);
@@ -156,9 +149,6 @@ pub struct PictureView {
     /// Counts the pictures opened, so that what was read or said for an
     /// earlier one is not taken for this one's.
     opened: u64,
-    /// The viewer was closed without a window at hand: the next draw
-    /// leaves full screen.
-    leave_full_screen: bool,
     _subscriptions: [Subscription; 2],
 }
 
@@ -212,7 +202,6 @@ impl PictureView {
             open: None,
             wants_focus: false,
             opened: 0,
-            leave_full_screen: false,
             _subscriptions: subscriptions,
         };
         view.take_asked(&asked, cx);
@@ -228,11 +217,7 @@ impl PictureView {
         for ask in asked.update(cx, |asked, _| std::mem::take(&mut asked.0)) {
             match ask {
                 Ask::Show(picture) => self.open(picture, cx),
-                Ask::Close => {
-                    self.leave_full_screen = self.open.is_some();
-                    self.shut(cx);
-                }
-                Ask::MakeWay => self.shut(cx),
+                Ask::Close => self.shut(cx),
                 Ask::Kept(file, kept) => {
                     if let Some(open) = &mut self.open
                         && open.picture.path == file
@@ -316,16 +301,6 @@ impl PictureView {
         }
     }
 
-    /// Closes the viewer: the library is shown again, and has the
-    /// keyboard.
-    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.shut(cx);
-        window.blur(cx);
-        if window.is_fullscreen() {
-            window.toggle_fullscreen();
-        }
-    }
-
     /// Carries out what a key or a button asked for.
     pub fn ask(&mut self, request: ViewerRequest, window: &mut Window, cx: &mut Context<Self>) {
         let about_the_item = match request {
@@ -338,7 +313,7 @@ impl PictureView {
             ViewerRequest::Copy => return self.copy(cx),
             ViewerRequest::FullScreenOrWindow => return window.toggle_fullscreen(),
             ViewerRequest::Leave if window.is_fullscreen() => return window.toggle_fullscreen(),
-            ViewerRequest::Leave => return self.close(window, cx),
+            ViewerRequest::Leave => return self.shut(cx),
         };
         if let Some(path) = self.showing() {
             let path = path.to_path_buf();
@@ -502,11 +477,7 @@ fn render_image(picture: image::DynamicImage) -> Arc<RenderImage> {
 
 impl Render for PictureView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let leave_full_screen = std::mem::take(&mut self.leave_full_screen);
         let Some(open) = &self.open else {
-            if leave_full_screen && window.is_fullscreen() {
-                window.toggle_fullscreen();
-            }
             return div().into_any_element();
         };
         if std::mem::take(&mut self.wants_focus) {
@@ -647,6 +618,9 @@ impl Render for PictureView {
                     // On the picture, so dark and white whatever the
                     // theme says.
                     div()
+                        // Two clicks on it are no double click on the
+                        // picture.
+                        .occlude()
                         .rounded_full()
                         .bg(gpui_kit::black().opacity(0.5))
                         .child(
