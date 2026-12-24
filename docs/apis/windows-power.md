@@ -10,11 +10,11 @@ What the app asks of Windows so that the PC does not go to sleep, or turn its sc
 - It stops the PC's own going to sleep, not a person who presses the power button, and not a screen saver.
 - An open sound stream keeps the PC awake too, playing or not (`docs/apis/libobs.md`, `docs/apis/ffmpeg.md`).
 
-| While                                                        | The PC sleeps | The screen goes off | How                                                  |
-| ------------------------------------------------------------ | ------------- | ------------------- | ---------------------------------------------------- |
-| something is recorded                                        | no            | no                  | `ES_CONTINUOUS`, taken back at the end               |
-| an export, a copy, a post or a download from a cloud is made | no            | yes                 | `ES_CONTINUOUS`, taken back at the end               |
-| a video plays in the player or the editor                    | no            | no                  | the idle time begun again every 30 s, as it is drawn |
-| nothing                                                      | yes           | yes                 |                                                      |
+| While                                                                            | The PC sleeps | The screen goes off | How                                                  |
+| -------------------------------------------------------------------------------- | ------------- | ------------------- | ---------------------------------------------------- |
+| something is recorded                                                            | no            | no                  | `ES_CONTINUOUS`, taken back at the end               |
+| an export, a copy, a post, a download from a cloud or a phone's download is made | no            | yes                 | `ES_CONTINUOUS`, taken back at the end               |
+| a video plays in the player or the editor                                        | no            | no                  | the idle time begun again every 30 s, as it is drawn |
+| nothing                                                                          | yes           | yes                 |                                                      |
 
 `powercfg /requests`, as an administrator, shows who keeps a PC awake. The wish that does not last is not in it.

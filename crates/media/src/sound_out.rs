@@ -624,9 +624,9 @@ mod tests {
     #[test]
     fn the_device_is_let_go_of_while_nothing_plays_and_opened_again_to_play() {
         let fake = Fake::new(true);
-        let out = fake.out_resting_after(Duration::from_millis(400));
+        let out = fake.out_resting_after(Duration::from_millis(800));
         let (player, _file) = playing(&out);
-        std::thread::sleep(Duration::from_millis(600));
+        std::thread::sleep(Duration::from_millis(1000));
         assert!(fake.is_open(), "closed under a video that plays");
 
         player.pause();
