@@ -182,7 +182,8 @@ impl Render for CapturePage {
                     .child(about("Or your whole main screen when no game is in front.")),
             )
             .child(Radio::new(APPS).label("Only apps I choose").child(about(
-                "For a program that is not a game, or to keep the rest private.",
+                "For a program that is not a game. While none of them can be recorded, your whole \
+                 screen is.",
             )))
             .on_change(cx.listener(|page, mode: &usize, _, cx| {
                 let mode = match mode {

@@ -424,20 +424,20 @@ impl Render for QualityPage {
                     .control(self.frame_rates(screen, cx))
                     .under_all(too_fast),
             );
+        // Never closed over a number that keeps the page from saving.
+        let advanced_open = self.advanced_open || !self.refusals.is_empty();
         let advanced = v_flex()
             .gap_2()
             .items_start()
             .child(
-                ui::advanced(ADVANCED, self.advanced_open, cx).on_click(cx.listener(
+                ui::advanced(ADVANCED, advanced_open, cx).on_click(cx.listener(
                     |this, _, _, cx| {
                         this.advanced_open = !this.advanced_open;
                         cx.notify();
                     },
                 )),
             )
-            .when(self.advanced_open, |part| {
-                part.child(self.advanced(screen, cx))
-            });
+            .when(advanced_open, |part| part.child(self.advanced(screen, cx)));
         let parts = failed.into_iter().chain([
             picture.into_any_element(),
             size.into_any_element(),
@@ -750,6 +750,10 @@ mod tests {
         );
         let file = f.file();
         assert_eq!((file.custom_quality, file.custom_top_mbps), (22, 40));
+
+        // Nothing here saves until they are right, so they stay in view.
+        f.click(ADVANCED, cx);
+        assert!(f.shown(CUSTOM_TOP_ERROR, cx).is_some());
     }
 
     #[gpui_kit::test]

@@ -29,6 +29,7 @@ use std::time::{Duration, SystemTime};
 use crate::cloud::{Pc, Presence, Provider};
 use crate::library::{self, Index, Item, Kind};
 use crate::recorder::has_extension;
+use crate::settings::RetentionRule;
 
 const VIDEO_EXTENSIONS: [&str; 5] = ["mp4", "mkv", "avi", "mov", "wmv"];
 pub const GIB: u64 = 1024 * 1024 * 1024;
@@ -430,6 +431,51 @@ pub fn does_nothing_text(provider: Provider) -> Option<String> {
             provider.name()
         )
     })
+}
+
+/// What a rule does first when it needs room, in words, for the setting
+/// that chooses the rule. `None` where no rule runs.
+pub fn rule_text(provider: Option<Provider>) -> Option<String> {
+    match provider {
+        None => {
+            Some("The oldest are deleted first. What you keep with a star is never deleted.".into())
+        }
+        Some(provider) if provider.frees_space() => Some(format!(
+            "The oldest are removed from this PC first, and stay in {}. What you keep with a \
+             star stays on this PC too.",
+            provider.name()
+        )),
+        Some(_) => None,
+    }
+}
+
+/// What happens to recordings, and when, once `rule` with new limits is
+/// saved, in words. The size cap waits for a game to close; fill the disk
+/// is looked at at once.
+pub fn apply_text(rule: RetentionRule, provider: Option<Provider>) -> String {
+    if let Some(why) = provider.and_then(does_nothing_text) {
+        return why;
+    }
+    match (rule, provider) {
+        (RetentionRule::SizeCap, None) => {
+            "The oldest recordings over the limit are deleted for good after the next game closes."
+                .into()
+        }
+        (RetentionRule::FillDisk, None) => {
+            "If less than this is free now, the oldest recordings are deleted for good right away."
+                .into()
+        }
+        (RetentionRule::SizeCap, Some(provider)) => format!(
+            "The oldest recordings over the limit are removed from this PC after the next game \
+             closes, and stay in {}.",
+            provider.name()
+        ),
+        (RetentionRule::FillDisk, Some(provider)) => format!(
+            "If less than this is free now, the oldest recordings are removed from this PC right \
+             away, and stay in {}.",
+            provider.name()
+        ),
+    }
 }
 
 /// When fill the disk acts, in words.
@@ -1125,5 +1171,27 @@ mod tests {
             "The retention rule does nothing in a Google Drive folder, because deleting a \
              file there deletes it from the cloud."
         );
+    }
+
+    #[test]
+    fn new_limits_say_what_goes_and_when() {
+        let (cap, fill) = (RetentionRule::SizeCap, RetentionRule::FillDisk);
+        assert!(apply_text(cap, None).ends_with("deleted for good after the next game closes."));
+        assert!(apply_text(fill, None).ends_with("deleted for good right away."));
+        for rule in [cap, fill] {
+            let cloud = apply_text(rule, Some(Provider::OneDrive));
+            assert!(cloud.contains("removed from this PC") && !cloud.contains("deleted"));
+            assert_eq!(
+                Some(apply_text(rule, Some(Provider::GoogleDrive))),
+                does_nothing_text(Provider::GoogleDrive)
+            );
+        }
+        assert!(rule_text(None).unwrap().contains("deleted first"));
+        assert!(
+            !rule_text(Some(Provider::Dropbox))
+                .unwrap()
+                .contains("deleted")
+        );
+        assert_eq!(rule_text(Some(Provider::GoogleDrive)), None);
     }
 }

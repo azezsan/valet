@@ -28,6 +28,8 @@ use crate::settings::SettingsStore;
 
 /// The element id of the phase's label.
 pub const PHASE: &str = "phase";
+/// The element id of what to expect while no game runs.
+pub const ABOUT: &str = "phase-about";
 /// The element id of the notice. There is none while nothing is wrong.
 pub const NOTICE: &str = "notice";
 /// The element id of the button that starts and stops a recording.
@@ -74,7 +76,8 @@ pub struct RecorderCard {
     status: Entity<Status>,
     /// How the card reaches the engine, and the hotkeys it names.
     settings: Entity<SettingsStore>,
-    _changed: [Subscription; 2],
+    notice: Entity<Option<Notice>>,
+    _changed: [Subscription; 3],
 }
 
 impl RecorderCard {
@@ -83,13 +86,38 @@ impl RecorderCard {
         settings: Entity<SettingsStore>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let notice = ShownNotice::of(cx);
         Self {
             _changed: [
                 cx.observe(&status, |_, _, cx| cx.notify()),
                 cx.observe(&settings, |_, _, cx| cx.notify()),
+                cx.observe(&notice, |_, _, cx| cx.notify()),
             ],
+            notice,
             status,
             settings,
+        }
+    }
+
+    /// What to expect while no game runs, and whether all is well.
+    fn waiting(&self, cx: &App) -> (Option<&'static str>, bool) {
+        let saved = &self.settings.read(cx).saved;
+        let broken = matches!(
+            self.notice.read(cx),
+            Some(Notice::RecorderDown { .. } | Notice::EncoderFailed { .. })
+        );
+        if broken {
+            // The banner at the top of the window says what it is.
+            (Some("Nothing is recorded right now."), false)
+        } else if saved.recordings_folder.is_none() {
+            (Some("Choose a recordings folder first."), false)
+        } else if !saved.record_play_sessions {
+            (
+                Some("Only games with matches, like Deadlock, record by themselves."),
+                true,
+            )
+        } else {
+            (Some("Recording starts by itself when you play."), true)
         }
     }
 
@@ -120,10 +148,10 @@ impl Render for RecorderCard {
             ("Test recording".to_string(), None, theme.danger)
         } else {
             let (about, colour) = match status.phase {
-                Phase::Idle => (
-                    Some("Recording starts by itself when you play."),
-                    theme.success,
-                ),
+                Phase::Idle => match self.waiting(cx) {
+                    (about, true) => (about, theme.success),
+                    (about, false) => (about, theme.warning),
+                },
                 Phase::GameRunning | Phase::InMatch => (None, theme.success),
                 Phase::Starting | Phase::Finishing => (None, theme.warning),
                 Phase::Recording => (None, theme.danger),
@@ -166,10 +194,10 @@ impl Render for RecorderCard {
                                     .font_weight(gpui_kit::FontWeight::MEDIUM),
                             )
                             .children(about.map(|about| {
-                                div()
+                                Label::new(about)
+                                    .id(ABOUT)
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child(about)
                             })),
                     ),
             )
@@ -265,6 +293,38 @@ mod tests {
             matches!(asked[..], [EngineRequest::Act(Action::Screenshot)]),
             "one screenshot was asked for"
         );
+    }
+
+    #[gpui_kit::test]
+    fn the_card_promises_a_recording_only_when_one_will_be_made(cx: &mut TestAppContext) {
+        use recorder_core::settings::Settings;
+
+        let store = SettingsStore::detached(Settings::default());
+        start_app_with(store, LibraryFiles::in_memory(), None, false, cx);
+        assert_eq!(shown(ABOUT, cx), "Choose a recordings folder first.");
+    }
+
+    #[gpui_kit::test]
+    fn the_card_agrees_with_the_banner_that_nothing_is_recorded(cx: &mut TestAppContext) {
+        use recorder_core::settings::Settings;
+
+        let store = SettingsStore::detached(Settings {
+            recordings_folder: Some("/videos".into()),
+            ..Settings::default()
+        });
+        start_app_with(store, LibraryFiles::in_memory(), None, false, cx);
+        assert_eq!(
+            shown(ABOUT, cx),
+            "Recording starts by itself when you play."
+        );
+
+        cx.update(|cx| {
+            let why = "The recorder stopped.".into();
+            ShownNotice::set(Some(Notice::RecorderDown { why }), cx);
+        });
+        cx.run_until_parked();
+
+        assert_eq!(shown(ABOUT, cx), "Nothing is recorded right now.");
     }
 
     #[gpui_kit::test]

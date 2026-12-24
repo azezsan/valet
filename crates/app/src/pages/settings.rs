@@ -85,6 +85,10 @@ pub const START_WITH_WINDOWS_ERROR: &str = "start-with-windows-error";
 /// Puts changed limits on old recordings into use, and takes them back.
 /// Both are there only while the limits are changed.
 pub const SAVE: &str = "save-settings";
+/// The element ids of what the rule for old recordings does, and of what
+/// Apply would do now.
+pub const RULE: &str = "retention-rule-effect";
+pub const APPLY_EFFECT: &str = "apply-effect";
 pub const CANCEL: &str = "cancel-settings";
 /// Why the last change could not be stored.
 pub const SAVE_MESSAGE: &str = "save-message";
@@ -214,6 +218,12 @@ impl SettingsPage {
     /// library is measured again.
     pub fn opened(&mut self, part: SettingsPart, cx: &mut Context<Self>) {
         self.part = part;
+        self.refusals.clear();
+        let saved = self.store.read(cx).saved.stop_delay_seconds.to_string();
+        if part == SettingsPart::General && self.stop_delay_seconds.read(cx).value() != saved {
+            // Still not saved: this says why again.
+            self.save(cx);
+        }
         self.measure(cx);
         cx.notify();
     }
@@ -288,7 +298,12 @@ impl SettingsPage {
             max_size_gb: typed(&self.max_size_gb),
             manual_reserve: self.manual_reserve,
             reserve_gb: typed(&self.reserve_gb),
-            stop_delay_seconds: typed(&self.stop_delay_seconds),
+            // A number that cannot be saved is refused beside its field, so
+            // it must not keep the other part of the settings from saving.
+            stop_delay_seconds: match self.part {
+                SettingsPart::General => typed(&self.stop_delay_seconds),
+                SettingsPart::Storage => self.store.read(cx).saved.stop_delay_seconds.to_string(),
+            },
             focus_on_match_start: self.focus_on_match_start,
             console_log: self.console_log.clone(),
 
@@ -728,8 +743,12 @@ impl SettingsPage {
                         .text_color(muted),
                 )
         });
+        let provider = self.provider_of(self.recordings_folder.as_ref());
         let rule = Setting::new("Make room for new recordings")
-            .help("The oldest are deleted first. What you keep with a star is never deleted.")
+            .under_all(
+                retention::rule_text(provider)
+                    .map(|text| Label::new(text).id(RULE).text_sm().text_color(muted)),
+            )
             .under(
                 RadioGroup::vertical("retention-rule")
                     .selected_index(Some(usize::from(fill_disk)))
@@ -772,7 +791,12 @@ impl SettingsPage {
         });
         let apply = self.limits_changed(cx).then(|| {
             Setting::new("Use this from now on?")
-                .help("Recordings over the new limit are deleted after your next game.")
+                .under(
+                    Label::new(retention::apply_text(self.retention_rule, provider))
+                        .id(APPLY_EFFECT)
+                        .text_sm()
+                        .text_color(muted),
+                )
                 .control(
                     h_flex()
                         .gap_2()
@@ -986,6 +1010,10 @@ mod tests {
             self.in_window(cx, |window, cx| open_page(GENERAL, window, cx));
         }
 
+        fn storage(&self, cx: &mut TestAppContext) {
+            self.in_window(cx, |window, cx| open_page(STORAGE_PAGE, window, cx));
+        }
+
         fn file(&self) -> Settings {
             Settings::load(&self.path)
         }
@@ -1124,6 +1152,38 @@ mod tests {
 
         assert!(!f.file().focus_on_match_start);
         assert_eq!(f.file().max_size_gb, Settings::default().max_size_gb);
+    }
+
+    #[gpui_kit::test]
+    fn a_refused_stop_delay_does_not_keep_a_new_folder_from_being_saved(cx: &mut TestAppContext) {
+        let f = Fixture::new(Settings::default(), cx);
+        let videos = f.folder("elsewhere");
+        f.general(cx);
+        f.type_into(STOP_DELAY, "soon", cx);
+        assert!(f.shown(STOP_DELAY_ERROR, cx).is_some());
+
+        f.storage(cx);
+        f.choose(CHOOSE_FOLDER, &videos, cx);
+
+        assert_eq!(f.file().recordings_folder, Some(text(&videos)));
+        f.general(cx);
+        assert!(f.shown(STOP_DELAY_ERROR, cx).is_some(), "still not saved");
+    }
+
+    #[gpui_kit::test]
+    fn a_new_limit_says_what_is_deleted_and_when_before_it_is_applied(cx: &mut TestAppContext) {
+        let f = Fixture::new(Settings::default(), cx);
+        assert_eq!(f.shown(APPLY_EFFECT, cx), None);
+
+        f.type_into(SIZE_CAP, "5", cx);
+        assert!(
+            f.shown(APPLY_EFFECT, cx)
+                .unwrap()
+                .ends_with("after the next game closes.")
+        );
+
+        f.click(RULE_FILL_DISK, cx);
+        assert!(f.shown(APPLY_EFFECT, cx).unwrap().ends_with("right away."));
     }
 
     #[gpui_kit::test]
