@@ -24,7 +24,7 @@ const TRIES: u32 = 10;
 const BETWEEN_TRIES: Duration = Duration::from_millis(20);
 
 pub fn copy_picture(
-    file: &Path,
+    file: Option<&Path>,
     width: u32,
     height: u32,
     bgra: &[u8],
@@ -36,7 +36,7 @@ pub fn copy_picture(
             "the picture's bytes do not fit its size",
         )
     })?;
-    let files = clipboard_files(file);
+    let files = file.map(clipboard_files);
     let mut opened = Err(io::Error::other("the clipboard is busy"));
     for _ in 0..TRIES {
         // SAFETY: no window is named; the clipboard is closed below on
@@ -51,7 +51,9 @@ pub fn copy_picture(
     let copied = (|| {
         // SAFETY: the clipboard is open on this thread.
         unsafe { EmptyClipboard() }?;
-        put(CF_HDROP, &files)?;
+        if let Some(files) = &files {
+            put(CF_HDROP, files)?;
+        }
         put(CF_DIB, &bitmap)?;
         // What browsers and chat apps read first, with the picture's
         // transparency. Not every app knows it, so its failure is not the

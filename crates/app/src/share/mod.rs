@@ -9,6 +9,9 @@
 //! - The cut, the sizes and the plan for a copy are the core's
 //!   (`recorder_core::share`). The panel shows what the plan says: the
 //!   estimate beside the strip, and the note when only the end fits.
+//! - The line on the trim strip is where the preview is. Its keys are the
+//!   core's (`recorder_core::share::panel_key_request`): the arrows move
+//!   it, and I and O start or end the part there.
 //! - `copy` makes the copy on a thread of its own and puts it on the
 //!   clipboard.
 //! - `drag` drags the copy out of the window into another app, from the
@@ -52,10 +55,10 @@ use gpui_kit::{
 };
 use recorder_core::library::{scan, size_text};
 use recorder_core::share::{
-    self, COPIED_STAYS, CopySize, Cut, Picture, Plan, Remembered, STRIP_THUMBNAILS, Source,
-    SourceSound, Work,
+    self, COPIED_STAYS, CopySize, Cut, PanelRequest, Picture, Plan, Remembered, STRIP_THUMBNAILS,
+    Source, SourceSound, Work, panel_key_request,
 };
-use recorder_media::Codec;
+use recorder_media::{Codec, Direction};
 
 #[cfg(test)]
 pub use copy::{Clipboard, Limits};
@@ -82,6 +85,11 @@ pub const START_HANDLE: &str = "share-start";
 pub const END_HANDLE: &str = "share-end";
 /// The part between the handles, which a drag moves whole.
 pub const MIDDLE: &str = "share-middle";
+/// The line on the strip where the preview is.
+pub const PLAYHEAD: &str = "share-playhead";
+/// The buttons that start and end the cut where the preview is.
+pub const START_HERE: &str = "share-start-here";
+pub const END_HERE: &str = "share-end-here";
 /// The cut in words: `0:05.0 to 0:17.3 (12.3 s)`.
 pub const CUT: &str = "share-cut";
 /// About how big the copy will be.
@@ -124,7 +132,7 @@ const THUMBNAIL_WIDTH: u32 = 160;
 /// A video another part of the app asked to be shared. It waits here
 /// until a window's panel exists to take it.
 #[derive(Default)]
-pub struct Asked(Option<PathBuf>);
+pub struct Asked(Option<(PathBuf, Duration)>);
 
 struct AskedGlobal(Entity<Asked>);
 
@@ -141,8 +149,14 @@ fn asked(cx: &mut App) -> Entity<Asked> {
 
 /// Opens the share panel on `video`, now or when the window next opens.
 pub fn open(video: PathBuf, cx: &mut App) {
+    open_at(video, Duration::ZERO, cx);
+}
+
+/// The same with the preview `at` that place in the video, where it was
+/// being watched: the moment to share is near it.
+pub fn open_at(video: PathBuf, at: Duration, cx: &mut App) {
     asked(cx).update(cx, |asked, cx| {
-        asked.0 = Some(video);
+        asked.0 = Some((video, at));
         cx.notify();
     });
 }
@@ -308,13 +322,13 @@ impl ShareView {
     }
 
     fn take_asked(&mut self, asked: &Entity<Asked>, cx: &mut Context<Self>) {
-        if let Some(video) = asked.update(cx, |asked, _| asked.0.take()) {
-            self.open(video, cx);
+        if let Some((video, at)) = asked.update(cx, |asked, _| asked.0.take()) {
+            self.open(video, at, cx);
         }
     }
 
-    /// Shows `video` in place of the current one.
-    fn open(&mut self, video: PathBuf, cx: &mut Context<Self>) {
+    /// Shows `video` in place of the current one, its preview at `at`.
+    fn open(&mut self, video: PathBuf, at: Duration, cx: &mut Context<Self>) {
         self.shut(cx);
         self.opened += 1;
         let title = recorder_core::library::title(&video);
@@ -331,6 +345,9 @@ impl ShareView {
                 .inspect_err(|e| log::warn!("{e}"))
                 .ok()
         });
+        if let Some(playback) = playback.as_ref().filter(|_| !at.is_zero()) {
+            playback.player().seek(at);
+        }
         if source.is_some() {
             self.make_thumbnails(&video, cx);
         }
@@ -494,6 +511,41 @@ impl ShareView {
             player.play();
         }
         cx.notify();
+    }
+
+    /// Carries out what a key or a button asked of the panel.
+    fn ask(&mut self, request: PanelRequest, cx: &mut Context<Self>) {
+        cx.notify();
+        match request {
+            PanelRequest::Close => return self.close(cx),
+            PanelRequest::PlayOrPause => return self.play_or_pause(cx),
+            _ => {}
+        }
+        let Some(open) = &self.open else {
+            return;
+        };
+        let (Some(source), Some(playback)) = (open.source, &open.playback) else {
+            return;
+        };
+        let player = playback.player();
+        let (at, length) = (player.position(), source.length);
+        match request {
+            PanelRequest::Back(by) => player.seek(at.saturating_sub(by)),
+            PanelRequest::Forward(by) => player.seek((at + by).min(length)),
+            PanelRequest::PictureBack => player.step(Direction::Back),
+            PanelRequest::PictureForward => player.step(Direction::Forward),
+            PanelRequest::StartHere => {
+                let cut = open.cut.starting_at(at, length);
+                let cut = self.held_to_the_site(cut, Drag::Start, cx);
+                self.set_cut(cut, cut.start, cx);
+            }
+            PanelRequest::EndHere => {
+                let cut = open.cut.ending_at(at, length);
+                let cut = self.held_to_the_site(cut, Drag::End, cx);
+                self.set_cut(cut, cut.end, cx);
+            }
+            PanelRequest::Close | PanelRequest::PlayOrPause => {}
+        }
     }
 
     /// Copy was pressed: makes the copy and puts it on the clipboard, or
@@ -674,6 +726,14 @@ impl ShareView {
                 let cut = open.cut.with_end(at, source.length);
                 (cut, cut.end)
             }
+            // All of the video has nowhere to go: a press on it, or a drag
+            // over it, moves the preview there instead.
+            Drag::Middle { .. } if open.cut.is_whole(source.length) => {
+                if let Some(playback) = &open.playback {
+                    playback.player().seek(at);
+                }
+                return cx.notify();
+            }
             Drag::Middle { held } => {
                 let cut = open.cut.moved_to(at.saturating_sub(held), source.length);
                 (cut, cut.start)
@@ -686,19 +746,18 @@ impl ShareView {
 
     fn key_pressed(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
-        // In the caption box a space is a space (#53).
-        if keystroke.key == "space" && self.site.is_typing(window, cx) {
+        // In the caption box a key is a letter (#53).
+        if keystroke.key != "escape" && self.site.is_typing(window, cx) {
             return;
         }
         let modifiers = keystroke.modifiers;
         if modifiers.alt || modifiers.platform || modifiers.function || modifiers.control {
             return;
         }
-        match keystroke.key.as_str() {
-            "escape" => self.close(cx),
-            "space" => self.play_or_pause(cx),
-            _ => return,
-        }
+        let Some(request) = panel_key_request(&keystroke.key, modifiers.shift) else {
+            return;
+        };
+        self.ask(request, cx);
         // Before the control that has the keyboard sees the key: Space
         // must not also press the button last clicked.
         cx.stop_propagation();
@@ -822,6 +881,19 @@ impl ShareView {
             )
             .child(handle(START_HANDLE).left(relative(start)))
             .child(handle(END_HANDLE).right(relative(1. - end)))
+            // Where the preview is: what "Start here" and "End here" mean.
+            .children(open.playback.as_ref().map(|playback| {
+                let at = playback.player().position().as_secs_f32() / length;
+                div()
+                    .id(PLAYHEAD)
+                    .test_support()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(relative(at.min(1.)))
+                    .w(px(2.))
+                    .bg(gpui_kit::white())
+            }))
             .child(follow)
     }
 }
@@ -977,6 +1049,14 @@ impl Render for ShareView {
             .children(error)
             .children(preview_state);
 
+        let here = |id: &'static str, label: &'static str, key: &str, request: PanelRequest| {
+            Button::new(id)
+                .ghost()
+                .small()
+                .label(label)
+                .tooltip(format!("{label} {key}"))
+                .on_click(cx.listener(move |this, _, _, cx| this.ask(request, cx)))
+        };
         // Beside the strip: the cut, the estimate, and what to do when
         // the part is too long for the size.
         let under_strip = planned.as_ref().map(|(source, plan, size, _)| {
@@ -994,11 +1074,21 @@ impl Render for ShareView {
                         .child(
                             Label::new(estimate)
                                 .id(ESTIMATE)
+                                .flex_1()
                                 .text_sm()
                                 .text_color(muted),
-                        ),
+                        )
+                        .child(here(
+                            START_HERE,
+                            "Start here",
+                            "(I)",
+                            PanelRequest::StartHere,
+                        ))
+                        .child(here(END_HERE, "End here", "(O)", PanelRequest::EndHere)),
                 )
-                .children(note.map(|note| {
+                // The row is there with nothing to say too: the preview
+                // must not jump while a handle is dragged.
+                .child(h_flex().h(px(24.)).children(note.map(|note| {
                     h_flex()
                         .gap_3()
                         .items_center()
@@ -1014,7 +1104,7 @@ impl Render for ShareView {
                                 .label("Trim to fit")
                                 .on_click(cx.listener(|this, _, _, cx| this.trim_to_fit(cx))),
                         )
-                }))
+                })))
         });
         let strip = planned
             .as_ref()

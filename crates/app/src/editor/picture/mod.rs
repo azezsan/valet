@@ -14,8 +14,9 @@
 //!   [`PictureCanvas`], through the draw that dresses a video's frame, so
 //!   what is seen is what is saved. A draw runs off the main thread; the
 //!   preview shows the last one drawn.
-//! - Save writes a new picture beside the original, never over it
-//!   (`save`).
+//! - Save writes a new picture beside the original, never over it, and
+//!   Copy puts the edited picture on the clipboard (`save`). A picture has
+//!   no draft, so Back asks before work that was not saved is lost.
 //! - `tools` is each tool's panel beside the picture and what a drag over
 //!   the picture does with it.
 
@@ -55,6 +56,11 @@ pub const TITLE: &str = "picture-editor-title";
 pub const UNDO: &str = "picture-editor-undo";
 pub const REDO: &str = "picture-editor-redo";
 pub const SAVE: &str = "picture-editor-save";
+pub const COPY: &str = "picture-editor-copy";
+/// The question about leaving with work that was not saved.
+pub const QUESTION: &str = "picture-editor-question";
+pub const KEEP_EDITING: &str = "picture-editor-keep-editing";
+pub const LEAVE: &str = "picture-editor-leave";
 /// What became of the last save: the new file's name, or why there is
 /// none.
 pub const SAID: &str = "picture-editor-said";
@@ -132,13 +138,27 @@ struct Open {
     error: Option<String>,
     /// The picture as last drawn, and the edit it was drawn for.
     shown: Option<(Arc<RenderImage>, PictureEdit)>,
-    /// Counts the draws asked for, so that only the last one is shown.
-    draws: u64,
+    /// A draw is being made. What is asked for meanwhile waits for it, so
+    /// that the preview follows a slider or a pen draw by draw.
+    drawing: bool,
     /// Where the preview's area is in the window.
     place: Rc<Cell<Bounds<Pixels>>>,
     said: Option<Said>,
     saving: bool,
+    copying: bool,
+    /// The edit last saved: leaving it loses nothing.
+    saved: Option<PictureEdit>,
+    /// Whether to leave with work that was not saved is being asked.
+    asking_to_leave: bool,
     tools: tools::Tools,
+}
+
+impl Open {
+    /// Whether leaving would lose something.
+    fn is_work(&self) -> bool {
+        let edit = self.history.edit();
+        edit.changes_anything() && self.saved.as_ref() != Some(edit)
+    }
 }
 
 /// What became of the last save.
@@ -182,6 +202,11 @@ impl PictureEditor {
         if let Some(picture) = asked.update(cx, |asked, _| asked.0.take()) {
             self.open(picture, cx);
         }
+    }
+
+    /// Whether a picture is in the editor.
+    pub fn is_open(&self) -> bool {
+        self.open.is_some()
     }
 
     /// Starts an edit of `path` in place of the current one. The picture
@@ -234,10 +259,13 @@ impl PictureEditor {
             picture: None,
             error: None,
             shown: None,
-            draws: 0,
+            drawing: false,
             place: Rc::default(),
             said: None,
             saving: false,
+            copying: false,
+            saved: None,
+            asking_to_leave: false,
             tools: tools::Tools::default(),
         });
         self.wants_focus = true;
@@ -254,6 +282,25 @@ impl PictureEditor {
         }
     }
 
+    /// Back was pressed: leaves, or asks first when work would be lost.
+    fn leave(&mut self, cx: &mut Context<Self>) {
+        match &mut self.open {
+            Some(open) if open.is_work() => {
+                open.asking_to_leave = true;
+                cx.notify();
+            }
+            _ => self.close(cx),
+        }
+    }
+
+    fn keep_editing(&mut self, cx: &mut Context<Self>) {
+        if let Some(open) = &mut self.open {
+            open.asking_to_leave = false;
+        }
+        self.wants_focus = true;
+        cx.notify();
+    }
+
     fn close(&mut self, cx: &mut Context<Self>) {
         if self.open.is_none() {
             return;
@@ -266,10 +313,19 @@ impl PictureEditor {
     /// Carries out what a key or a click asked for.
     fn ask(&mut self, request: PictureRequest, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
+        if self.open.as_ref().is_some_and(|open| open.asking_to_leave) {
+            // Only Escape means something under a question.
+            if request == PictureRequest::StepBack {
+                self.keep_editing(cx);
+            }
+            return;
+        }
         match request {
             PictureRequest::Undo => self.change(|history| history.undo(), cx),
             PictureRequest::Redo => self.change(|history| history.redo(), cx),
             PictureRequest::Save => self.save(cx),
+            PictureRequest::Copy => self.copy(cx),
+            PictureRequest::FullScreenOrWindow => window.toggle_fullscreen(),
             PictureRequest::StepBack => self.step_back(window, cx),
             PictureRequest::Delete => self.delete_chosen(cx),
         }
@@ -297,9 +353,11 @@ impl PictureEditor {
     }
 
     /// The edit as the preview draws it: while the crop is worked on, the
-    /// whole picture, so that what is left out can be taken back in.
+    /// whole picture, so that what is left out can be taken back in. A
+    /// line or a shape being drawn is on it already.
     fn edit_to_show(open: &Open) -> PictureEdit {
-        let edit = open.history.edit().clone();
+        let mut edit = open.history.edit().clone();
+        open.tools.add_what_is_drawn(&mut edit);
         if open.tools.is_cropping() {
             PictureEdit { crop: None, ..edit }
         } else {
@@ -308,8 +366,8 @@ impl PictureEditor {
     }
 
     /// Draws the picture as the edit now makes it, off the main thread,
-    /// and shows it when it is drawn, unless another draw was asked for
-    /// meanwhile.
+    /// and shows it when it is drawn. One draw is made at a time: when the
+    /// edit has moved on meanwhile, the next one follows it.
     fn redraw(&mut self, cx: &mut Context<Self>) {
         let Some(open) = &mut self.open else {
             return;
@@ -317,12 +375,15 @@ impl PictureEditor {
         let (Some(picture), Some(canvas)) = (open.picture.clone(), self.canvas.clone()) else {
             return;
         };
+        if open.drawing {
+            return;
+        }
         let edit = Self::edit_to_show(open);
         if open.shown.as_ref().is_some_and(|(_, shown)| *shown == edit) {
             return;
         }
-        open.draws += 1;
-        let (draws, opened) = (open.draws, self.opened);
+        open.drawing = true;
+        let opened = self.opened;
         let drawing = cx.background_spawn({
             let edit = edit.clone();
             async move {
@@ -339,14 +400,13 @@ impl PictureEditor {
                 let Some(open) = this.open.as_mut().filter(|_| this.opened == opened) else {
                     return;
                 };
-                if open.draws != draws {
-                    return;
-                }
+                open.drawing = false;
                 match drawn {
                     Ok(image) => {
                         if let Some((old, _)) = open.shown.replace((image, edit)) {
                             cx.drop_image(old, None);
                         }
+                        this.redraw(cx);
                     }
                     Err(e) => {
                         log::warn!("could not draw {}: {e}", open.path.display());
@@ -359,17 +419,57 @@ impl PictureEditor {
         .detach();
     }
 
-    /// Escape: out of typing, then out of the tool. It never leaves.
+    /// Escape: out of typing, then out of the tool, then out of full
+    /// screen. It never leaves the editor.
     fn step_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_typing(window, cx) {
             window.focus(&self.focus, cx);
             return;
         }
-        if let Some(open) = &mut self.open
-            && open.tools.step_back()
-        {
+        let stepped = self
+            .open
+            .as_mut()
+            .is_some_and(|open| open.tools.step_back());
+        if stepped {
             self.redraw(cx);
+        } else if window.is_fullscreen() {
+            window.toggle_fullscreen();
         }
+    }
+
+    /// The question about leaving, over everything else in the editor.
+    fn question(cx: &Context<Self>) -> impl IntoElement + use<> {
+        let what = v_flex()
+            .gap_2()
+            .child(
+                Label::new("Leave without saving?")
+                    .text_lg()
+                    .font_semibold(),
+            )
+            .child(
+                Label::new("What you did to this picture will be lost.")
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground),
+            )
+            .child(
+                h_flex()
+                    .pt_4()
+                    .gap_2()
+                    .justify_end()
+                    .child(
+                        Button::new(LEAVE)
+                            .ghost()
+                            .label("Leave")
+                            .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+                    )
+                    .child(
+                        Button::new(KEEP_EDITING)
+                            .primary()
+                            .label("Keep editing")
+                            .on_click(cx.listener(|this, _, _, cx| this.keep_editing(cx))),
+                    ),
+            );
+        ui::dialog(QUESTION, 420., what, cx).test_support()
     }
 
     fn key_pressed(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -455,7 +555,7 @@ impl Render for PictureEditor {
                     .ghost()
                     .icon(IconName::ArrowLeft)
                     .label("Back")
-                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.leave(cx))),
             )
             .child(
                 Label::new(format!("Edit {}", open.title))
@@ -484,6 +584,14 @@ impl Render for PictureEditor {
                     .accessibility_label("Redo")
                     .disabled(!open.history.can_redo())
                     .on_click(ask(PictureRequest::Redo)),
+            )
+            .child(
+                Button::new(COPY)
+                    .icon(IconName::Copy)
+                    .label("Copy")
+                    .tooltip("Copy the picture as it is now (Ctrl+C)")
+                    .disabled(!editable || open.copying)
+                    .on_click(ask(PictureRequest::Copy)),
             )
             .child(
                 Button::new(SAVE)
@@ -556,6 +664,7 @@ impl Render for PictureEditor {
             .bg(cx.theme().background)
             .child(top_bar)
             .child(middle)
+            .children(open.asking_to_leave.then(|| Self::question(cx)))
             .into_any_element()
     }
 }

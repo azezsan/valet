@@ -357,14 +357,14 @@ impl EditorView {
             self.wants_focus = true;
         }
         open.choose_text(Some(place));
-        // One panel beside the picture: the colours' (#68) shuts.
-        self.colours.open = false;
         open.texting.drag = Some(Drag {
             place,
             grab,
             from,
             span,
         });
+        // The text's panel takes the place of whichever sheet is open.
+        self.one_sheet_beside(Beside::Text);
         cx.notify();
     }
 

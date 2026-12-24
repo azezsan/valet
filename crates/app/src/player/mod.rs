@@ -16,9 +16,13 @@
 //!   by a key, a button, a click or the wheel, is a
 //!   [`Request`](recorder_core::playback::Request) and goes through
 //!   [`PlayerView::ask`].
+//! - In a window the bar with the title has its own place over the
+//!   picture. In full screen the picture has all of the screen, and that
+//!   bar lies on it and hides with the floating bar.
 //! - What is asked about the item rather than the playing of it (the
 //!   one before or after, edit, share, recycle, keep) leaves as a
-//!   [`PlayerEvent`]; the window hands it to the library page.
+//!   [`PlayerEvent`], with where the video was, so that the editor and
+//!   the share panel open there; the window hands it to the library page.
 //! - The smaller controls each have a file: `seek_preview` is the small
 //!   picture the seek bar shows under the pointer, `still` is "Save this
 //!   picture", and `marks` is where a video's marked moments are read
@@ -69,6 +73,9 @@ pub use playback::Playback;
 /// Element ids of what the player shows.
 pub const PLAYER: &str = "player";
 pub const BACK: &str = "player-back";
+/// The bar with the title. In full screen it lies over the picture and
+/// comes and goes with the controls.
+pub const TOP_BAR: &str = "player-top-bar";
 pub const TITLE: &str = "player-title";
 /// When the video was made, its size, and its picture height and rate.
 pub const DETAILS: &str = "player-details";
@@ -128,6 +135,10 @@ const SAID_FOR: Duration = Duration::from_secs(4);
 
 /// How often the readout measures processor and memory use.
 const USAGE_EVERY: Duration = Duration::from_secs(1);
+/// The seek bar's step, as a share of the video: a twentieth of a second
+/// in the longest recording there is likely to be, so that a drag goes
+/// where the pointer is.
+pub(crate) const SEEK_STEP: f32 = 0.000_01;
 /// How far a touchpad must scroll for one step of the volume, in pixels.
 const WHEEL_STEP: f32 = 30.;
 
@@ -218,11 +229,13 @@ fn ask(ask: Ask, cx: &mut App) {
 }
 
 /// Something asked in the player about the item being played, for whoever
-/// owns the items to carry out. `path` is the item's file.
+/// owns the items to carry out. `path` is the item's file, and `at` where
+/// a video was when it was asked: what opens on it opens there.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlayerEvent {
     pub request: ItemRequest,
     pub path: PathBuf,
+    pub at: Duration,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -274,9 +287,6 @@ pub struct PlayerView {
     /// The pointer's place on the seek bar, from 0 to 1, while it is over
     /// it.
     seek_hover: Option<f32>,
-    /// The player left a video while in full screen without a window at
-    /// hand: the next draw leaves full screen.
-    leave_full_screen: bool,
     _subscriptions: [Subscription; 4],
 }
 
@@ -347,7 +357,7 @@ impl EventEmitter<PlayerEvent> for PlayerView {}
 impl PlayerView {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let asked = asked(cx);
-        let seek = cx.new(|_| SliderState::new().min(0.).max(1.).step(0.001));
+        let seek = cx.new(|_| SliderState::new().min(0.).max(1.).step(SEEK_STEP));
         let loudness = sound::loudness(cx);
         let volume = cx.new(|_| {
             SliderState::new()
@@ -397,7 +407,6 @@ impl PlayerView {
             usage: Usage::new(),
             seek_bounds: Rc::default(),
             seek_hover: None,
-            leave_full_screen: false,
             _subscriptions: subscriptions,
         };
         view.take_asked(&asked, cx);
@@ -432,11 +441,8 @@ impl PlayerView {
             match ask {
                 Ask::Play(video) => self.open(video, cx),
                 Ask::Close => {
-                    if self.open.is_some() {
-                        self.shut(cx);
-                        self.leave_full_screen = true;
-                        cx.notify();
-                    }
+                    self.shut(cx);
+                    cx.notify();
                 }
                 Ask::Kept(file, kept) => {
                     if let Some(open) = &mut self.open
@@ -601,12 +607,9 @@ impl PlayerView {
         .detach();
     }
 
-    /// Closes the player: the library is shown again.
-    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Closes the player: the window shows its pages again.
+    fn close(&mut self, cx: &mut Context<Self>) {
         self.shut(cx);
-        if window.is_fullscreen() {
-            window.toggle_fullscreen();
-        }
         cx.notify();
     }
 
@@ -635,7 +638,9 @@ impl PlayerView {
             }
             if let Some(path) = self.playing() {
                 let path = path.to_path_buf();
-                cx.emit(PlayerEvent { request, path });
+                let at = self.player().map(|player| player.position());
+                let at = at.unwrap_or_default();
+                cx.emit(PlayerEvent { request, path, at });
             }
             return;
         }
@@ -647,7 +652,7 @@ impl PlayerView {
             }
             Request::FullScreenOrWindow => return window.toggle_fullscreen(),
             Request::Leave if window.is_fullscreen() => return window.toggle_fullscreen(),
-            Request::Leave => return self.close(window, cx),
+            Request::Leave => return self.close(cx),
             Request::Readout => {
                 self.readout = !self.readout;
                 return;
@@ -793,6 +798,7 @@ impl PlayerView {
         if !self.seeking {
             let length = player.facts().length.as_secs_f32();
             let at = player.position().as_secs_f32() / length.max(f32::EPSILON);
+            // A pixel is about this much of the bar.
             if (self.seek.read(cx).value().end() - at).abs() > 0.0005 {
                 self.seek
                     .update(cx, |seek, cx| seek.set_value(at, window, cx));
@@ -830,15 +836,11 @@ impl Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_the_clock(window, cx);
         let Some(open) = &self.open else {
-            if std::mem::take(&mut self.leave_full_screen) && window.is_fullscreen() {
-                window.toggle_fullscreen();
-            }
             return div().into_any_element();
         };
         if std::mem::take(&mut self.wants_focus) {
             window.focus(&self.focus, cx);
         }
-        self.leave_full_screen = false;
         let loudness = sound::loudness(cx);
         if (self.volume.read(cx).value().end() - loudness.volume).abs() > 0.004 {
             self.volume.update(cx, |volume, cx| {
@@ -848,7 +850,8 @@ impl Render for PlayerView {
         let full_screen = window.is_fullscreen();
         let player = open.playback.as_ref().map(Playback::player);
         let playing = player.is_some_and(|player| player.is_playing());
-        let controls_shown = self.stirred || !playing;
+        // What is held stays under the pointer, however still it is held.
+        let controls_shown = self.stirred || !playing || self.seeking;
         if !controls_shown {
             self.seek_hover = None;
         }
@@ -871,18 +874,39 @@ impl Render for PlayerView {
         };
 
         let top_bar = h_flex()
+            .id(TOP_BAR)
+            .test_support()
             .flex_shrink_0()
             .gap_2()
             .px_3()
             .py_2()
             .items_center()
-            .bg(cx.theme().title_bar)
+            .map(|bar| match full_screen {
+                false => bar.bg(cx.theme().title_bar),
+                // Over the picture, which has the whole screen whether the
+                // bar shows or not, and dark enough to be read there.
+                true => bar
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .pb_10()
+                    .bg(linear_gradient(
+                        180.,
+                        linear_color_stop(gpui_kit::black().opacity(0.8), 0.),
+                        linear_color_stop(gpui_kit::black().opacity(0.), 1.),
+                    ))
+                    // A click on the bar is not a click on the picture.
+                    .occlude()
+                    .on_mouse_move(moved())
+                    .on_scroll(cx.listener(Self::wheel_turned)),
+            })
             .child(
                 Button::new(BACK)
                     .ghost()
                     .icon(IconName::ArrowLeft)
                     .label("Back")
-                    .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             )
             .child(
                 v_flex()
@@ -1210,6 +1234,13 @@ impl Render for PlayerView {
                 )
         });
 
+        // In full screen the top bar comes and goes with the controls, and
+        // what is said over the picture stays clear of it.
+        let top_bar_shown = !full_screen || controls_shown;
+        let clear_of_the_bar = match full_screen && top_bar_shown {
+            true => px(64.),
+            false => px(8.),
+        };
         let readout = player.filter(|_| self.readout).map(|player| {
             let counts = player.readout();
             let usage = self.usage.measure();
@@ -1223,7 +1254,7 @@ impl Render for PlayerView {
             );
             div()
                 .absolute()
-                .top_2()
+                .top(clear_of_the_bar)
                 .left_2()
                 .px_2()
                 .rounded_md()
@@ -1239,7 +1270,7 @@ impl Render for PlayerView {
             .map(|error| {
                 div()
                     .absolute()
-                    .top_10()
+                    .top(clear_of_the_bar + px(32.))
                     .left_0()
                     .right_0()
                     .flex()
@@ -1251,7 +1282,7 @@ impl Render for PlayerView {
         let said = open.said.clone().map(|said| {
             div()
                 .absolute()
-                .top_2()
+                .top(clear_of_the_bar)
                 .left_0()
                 .right_0()
                 .flex()
@@ -1298,8 +1329,11 @@ impl Render for PlayerView {
             .children(said)
             .children(controls.filter(|_| controls_shown));
 
-        // In full screen the top bar comes and goes with the controls.
-        let top_bar_shown = !full_screen || controls_shown;
+        let top_bar = top_bar_shown.then_some(top_bar);
+        let (above, over) = match full_screen {
+            true => (None, top_bar),
+            false => (top_bar, None),
+        };
         v_flex()
             .id(PLAYER)
             .test_support()
@@ -1312,8 +1346,9 @@ impl Render for PlayerView {
             .occlude()
             .on_mouse_move(moved())
             .on_scroll(cx.listener(Self::wheel_turned))
-            .children(top_bar_shown.then_some(top_bar))
+            .children(above)
             .child(screen)
+            .children(over)
             .into_any_element()
     }
 }

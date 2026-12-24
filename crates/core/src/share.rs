@@ -15,6 +15,7 @@
 //! - [`Remembered`] is the size chosen last, kept in a small file of its
 //!   own in the app's data folder.
 //!
+//! - [`panel_key_request`] is what each key asks of the share panel.
 //! - [`drag`] says what dragging a video into another app hands over.
 //!
 //! The numbers follow the sharing reference of spec #21, "Copy sized for
@@ -164,6 +165,27 @@ impl Cut {
         }
     }
 
+    /// The cut that starts at `at`, where the preview is, in a video this
+    /// long. With the end before that place, it runs to the video's end.
+    pub fn starting_at(self, at: Duration, length: Duration) -> Self {
+        let end = match at + SHORTEST > self.end {
+            true => tenths(length),
+            false => self.end,
+        };
+        Self { end, ..self }.with_start(at)
+    }
+
+    /// The cut that ends at `at`, where the preview is, in a video this
+    /// long. With the start after that place, it runs from the video's
+    /// start.
+    pub fn ending_at(self, at: Duration, length: Duration) -> Self {
+        let start = match self.start + SHORTEST > at {
+            true => Duration::ZERO,
+            false => self.start,
+        };
+        Self { start, ..self }.with_end(at, length)
+    }
+
     /// The last `length` of this cut: what "Trim to fit" leaves.
     pub fn last(self, length: Duration) -> Self {
         let length = tenths(length).max(SHORTEST).min(self.length());
@@ -182,6 +204,50 @@ impl Cut {
             self.length().as_secs_f64()
         )
     }
+}
+
+/// Something asked of the share panel by a key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PanelRequest {
+    PlayOrPause,
+    /// Move the preview, and the place [`StartHere`](Self::StartHere) and
+    /// [`EndHere`](Self::EndHere) mean, by this much.
+    Back(Duration),
+    Forward(Duration),
+    /// One picture back, and pause.
+    PictureBack,
+    /// One picture forward, and pause.
+    PictureForward,
+    /// Start the cut where the preview is.
+    StartHere,
+    /// End it there.
+    EndHere,
+    Close,
+}
+
+/// How far the arrow keys move the preview, and how far with Shift held:
+/// as in the editor.
+const JUMP: Duration = Duration::from_secs(1);
+const SHORT_JUMP: Duration = Duration::from_millis(100);
+
+/// What a key asks of the share panel. `key` is the key's name as GPUI
+/// gives it, with whether Shift is held. A key the panel does not use is
+/// `None`.
+pub fn panel_key_request(key: &str, shift: bool) -> Option<PanelRequest> {
+    use PanelRequest::*;
+    let jump = if shift { SHORT_JUMP } else { JUMP };
+    Some(match key {
+        "space" | "k" => PlayOrPause,
+        "left" => Back(jump),
+        "right" => Forward(jump),
+        "," => PictureBack,
+        "." => PictureForward,
+        // The in and out of every video editor.
+        "i" => StartHere,
+        "o" => EndHere,
+        "escape" => Close,
+        _ => return None,
+    })
 }
 
 /// A time rounded down to a tenth of a second.
@@ -878,6 +944,41 @@ mod tests {
         let original = plan(&source, cut(0., 5.), None);
 
         assert_eq!(check(&source, &original, None, u64::MAX), Checked::Fits);
+    }
+
+    #[test]
+    fn a_cut_starts_or_ends_where_the_preview_is() {
+        let length = seconds(60.);
+        let part = cut(10., 20.);
+
+        assert_eq!(part.starting_at(seconds(12.), length), cut(12., 20.));
+        assert_eq!(part.ending_at(seconds(18.), length), cut(10., 18.));
+        // On the far side of the other handle, that one makes room.
+        assert_eq!(part.starting_at(seconds(30.), length), cut(30., 60.));
+        assert_eq!(part.ending_at(seconds(5.), length), cut(0., 5.));
+        // Never shorter than a second, also at the video's ends.
+        assert_eq!(part.starting_at(length, length), cut(59., 60.));
+        assert_eq!(part.ending_at(Duration::ZERO, length), cut(0., 1.));
+    }
+
+    #[test]
+    fn each_key_asks_one_thing_of_the_panel() {
+        use PanelRequest::*;
+        let keys = [
+            ("space", PlayOrPause),
+            ("left", Back(seconds(1.))),
+            ("right", Forward(seconds(1.))),
+            (",", PictureBack),
+            (".", PictureForward),
+            ("i", StartHere),
+            ("o", EndHere),
+            ("escape", Close),
+        ];
+        for (key, request) in keys {
+            assert_eq!(panel_key_request(key, false), Some(request), "{key}");
+        }
+        assert_eq!(panel_key_request("left", true), Some(Back(seconds(0.1))));
+        assert_eq!(panel_key_request("q", false), None);
     }
 
     #[test]

@@ -334,7 +334,7 @@ What opens over the window to share one video: its picture, the trim strip, and 
 _Avoid_: Share dialog, share sheet
 
 **Trim strip**:
-The row of small pictures in the share panel with a handle at each end. What lies between the handles is what gets shared.
+The row of small pictures in the share panel with a handle at each end. What lies between the handles is what gets shared. The line on it is where the preview is.
 _Avoid_: Timeline, scrubber
 
 **Copy size**:
@@ -376,7 +376,7 @@ The time of the sound being heard right now. It decides which picture is on scre
 _Avoid_: Audio clock, master clock
 
 **Player**:
-The view that plays one video over the whole window, opened from a card of the library and closed back to it.
+The view that plays one video over the whole window, opened from a card of the library and closed back to it. In full screen the picture has all of the screen, and its bars lie on it.
 _Avoid_: Viewer, lightbox, player page
 
 **Floating bar**:
@@ -388,7 +388,7 @@ The player's choice of which sound track is heard: all sounds, or one named trac
 _Avoid_: Audio menu, track picker
 
 **Picture viewer**:
-The view that shows one screenshot over the whole window, opened from a card of the library and closed back to it. Videos open in the player instead.
+The view that shows one screenshot over the whole window, or the whole screen, opened from a card of the library and closed back to it. Videos open in the player instead.
 _Avoid_: Image viewer, lightbox, gallery
 
 **Speed**:

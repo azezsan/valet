@@ -17,6 +17,9 @@
 //!   player; the window hands it to the library page. The keys are the
 //!   core's (`recorder_core::pictures::viewer_key_request`).
 //!
+//! In full screen the picture has all of the screen, with only the arrows
+//! and the way out lying on it.
+//!
 //! There is no zoom.
 
 use std::path::{Path, PathBuf};
@@ -58,6 +61,11 @@ pub const PREVIOUS: &str = "viewer-previous";
 pub const NEXT: &str = "viewer-next";
 /// The library's thumbnail, on show until the picture itself is read.
 pub const THUMBNAIL: &str = "viewer-thumbnail";
+/// The area the picture is drawn in: a double click fills the screen.
+pub const SCREEN: &str = "viewer-screen";
+pub const FULL_SCREEN: &str = "viewer-full-screen";
+/// On the picture in full screen, where there is no top bar.
+pub const LEAVE_FULL_SCREEN: &str = "viewer-leave-full-screen";
 /// The picture itself.
 pub const PICTURE: &str = "viewer-picture";
 /// What the viewer says for a moment: that the picture was copied, or why
@@ -293,13 +301,6 @@ impl PictureView {
         }
     }
 
-    /// Closes the viewer: the library is shown again, and has the
-    /// keyboard.
-    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.shut(cx);
-        window.blur(cx);
-    }
-
     /// Carries out what a key or a button asked for.
     pub fn ask(&mut self, request: ViewerRequest, window: &mut Window, cx: &mut Context<Self>) {
         let about_the_item = match request {
@@ -308,14 +309,18 @@ impl PictureView {
             ViewerRequest::KeepOrNot => ItemRequest::KeepOrNot,
             ViewerRequest::ShowInFolder => ItemRequest::ShowInFolder,
             ViewerRequest::Recycle => ItemRequest::Recycle,
+            ViewerRequest::Edit => ItemRequest::Edit,
             ViewerRequest::Copy => return self.copy(cx),
-            ViewerRequest::Leave => return self.close(window, cx),
+            ViewerRequest::FullScreenOrWindow => return window.toggle_fullscreen(),
+            ViewerRequest::Leave if window.is_fullscreen() => return window.toggle_fullscreen(),
+            ViewerRequest::Leave => return self.shut(cx),
         };
         if let Some(path) = self.showing() {
             let path = path.to_path_buf();
             cx.emit(PlayerEvent {
                 request: about_the_item,
                 path,
+                at: Duration::ZERO,
             });
         }
     }
@@ -357,16 +362,8 @@ impl PictureView {
             let copied = copying.await;
             let _ = this.update(cx, |this, cx| {
                 let said = match copied {
-                    Ok(Copied::Done) => "Copied".to_string(),
-                    Ok(Copied::ForTheWindow(png)) => {
-                        // The picture first: an app that takes either
-                        // pastes the picture.
-                        cx.write_to_clipboard(ClipboardItem {
-                            entries: vec![
-                                ClipboardEntry::Image(Image::from_bytes(ImageFormat::Png, png)),
-                                ClipboardEntry::ExternalPaths(ExternalPaths(vec![file].into())),
-                            ],
-                        });
+                    Ok(copied) => {
+                        copied.finish(Some(file), cx);
                         "Copied".to_string()
                     }
                     Err(e) => {
@@ -396,12 +393,31 @@ impl PictureView {
 }
 
 /// What became of a copy.
-enum Copied {
+pub(crate) enum Copied {
     /// The picture and its file are on the clipboard.
     Done,
     /// This system's clipboard is the window's to write: the picture as a
     /// PNG file's bytes.
     ForTheWindow(Vec<u8>),
+}
+
+impl Copied {
+    /// Does the window's part of the copy, if it is left to do. `file` is
+    /// the picture's, when it is in one.
+    pub(crate) fn finish(self, file: Option<PathBuf>, cx: &mut App) {
+        let Self::ForTheWindow(png) = self else {
+            return;
+        };
+        // The picture first: an app that takes either pastes the picture.
+        let picture = ClipboardEntry::Image(Image::from_bytes(ImageFormat::Png, png));
+        let file = file.map(|file| {
+            let paths = ExternalPaths(vec![file].into());
+            ClipboardEntry::ExternalPaths(paths)
+        });
+        cx.write_to_clipboard(ClipboardItem {
+            entries: std::iter::once(picture).chain(file).collect(),
+        });
+    }
 }
 
 /// Reads the picture in `file` and puts it on the clipboard with its file,
@@ -425,12 +441,24 @@ fn copy(file: &Path) -> Result<Copied, String> {
     for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
+    put_on_clipboard(Some(file), width, height, &pixels, png)
+}
+
+/// Puts a picture, `width * height` BGRA pixels and the same as a PNG
+/// file's bytes, on the clipboard, with its file when it is in one.
+pub(crate) fn put_on_clipboard(
+    file: Option<&Path>,
+    width: u32,
+    height: u32,
+    bgra: &[u8],
+    png: Vec<u8>,
+) -> Result<Copied, String> {
     if cfg!(test) {
         // A test never writes the PC's clipboard: it reads what was copied
         // from the test window's.
         return Ok(Copied::ForTheWindow(png));
     }
-    match platform::copy_picture(file, width, height, &pixels, &png) {
+    match platform::copy_picture(file, width, height, bgra, &png) {
         Ok(()) => Ok(Copied::Done),
         Err(e) if e.kind() == std::io::ErrorKind::Unsupported => Ok(Copied::ForTheWindow(png)),
         Err(e) => Err(e.to_string()),
@@ -526,20 +554,20 @@ impl Render for PictureView {
                     .accessibility_label("Move to Recycle Bin")
                     .on_click(ask(ViewerRequest::Recycle)),
             )
+            .child(
+                Button::new(FULL_SCREEN)
+                    .ghost()
+                    .icon(IconName::Maximize)
+                    .tooltip("Full screen (F)")
+                    .accessibility_label("Full screen")
+                    .on_click(ask(ViewerRequest::FullScreenOrWindow)),
+            )
             // The picture editor (#72).
             .child(
                 Button::new(EDIT)
                     .icon(IconName::Pencil)
                     .label("Edit")
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        if let Some(path) = this.showing() {
-                            let path = path.to_path_buf();
-                            cx.emit(PlayerEvent {
-                                request: ItemRequest::Edit,
-                                path,
-                            });
-                        }
-                    })),
+                    .on_click(ask(ViewerRequest::Edit)),
             )
             .child(
                 Button::new(COPY)
@@ -590,6 +618,9 @@ impl Render for PictureView {
                     // On the picture, so dark and white whatever the
                     // theme says.
                     div()
+                        // Two clicks on it are no double click on the
+                        // picture.
+                        .occlude()
                         .rounded_full()
                         .bg(gpui_kit::black().opacity(0.5))
                         .child(
@@ -604,11 +635,18 @@ impl Render for PictureView {
                 )
         };
         let screen = div()
+            .id(SCREEN)
+            .test_support()
             .relative()
             .flex_1()
             .min_h_0()
             .w_full()
             .bg(gpui_kit::black())
+            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                if event.click_count() == 2 {
+                    this.ask(ViewerRequest::FullScreenOrWindow, window, cx);
+                }
+            }))
             .children(picture)
             .children(said)
             .children(error)
@@ -621,7 +659,16 @@ impl Render for PictureView {
                 )
                 .left_4(),
             )
-            .child(beside(NEXT, IconName::ChevronRight, "Next", ViewerRequest::Next).right_4());
+            .child(beside(NEXT, IconName::ChevronRight, "Next", ViewerRequest::Next).right_4())
+            .when(window.is_fullscreen(), |screen| {
+                let leave = beside(
+                    LEAVE_FULL_SCREEN,
+                    IconName::Minimize,
+                    "Leave full screen",
+                    ViewerRequest::FullScreenOrWindow,
+                );
+                screen.child(leave.right_4().top_4().bottom_auto())
+            });
 
         v_flex()
             .id(VIEWER)
@@ -633,7 +680,8 @@ impl Render for PictureView {
             .bg(gpui_kit::black())
             // Nothing under the viewer is hovered, clicked or scrolled.
             .occlude()
-            .child(top_bar)
+            // The picture has all of the screen in full screen.
+            .children((!window.is_fullscreen()).then_some(top_bar))
             .child(screen)
             .into_any_element()
     }

@@ -304,7 +304,12 @@ enum Showing {
 
 impl LookBackView {
     fn new(cx: &mut Context<Self>) -> Self {
-        let seek = cx.new(|_| SliderState::new().min(0.).max(1.).step(0.001));
+        let seek = cx.new(|_| {
+            SliderState::new()
+                .min(0.)
+                .max(1.)
+                .step(crate::player::SEEK_STEP)
+        });
         let subscriptions = [
             cx.subscribe(&seek, |this, _, event: &SliderEvent, cx| {
                 let (SliderEvent::Change(value) | SliderEvent::Release(value)) = event;

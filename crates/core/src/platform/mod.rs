@@ -581,13 +581,14 @@ pub fn drag_file_out(file: &Path) -> io::Result<bool> {
 // The picture viewer (#41).
 
 /// Puts a picture on the clipboard together with its file (#41), so that
-/// it can be pasted where pictures go and where files go. `bgra` is the
+/// it can be pasted where pictures go and where files go. A picture that
+/// is in no file goes alone. `bgra` is the
 /// picture as `width * height` pixels, rows from the top, and `png` the
 /// same picture as a PNG file's bytes. GPUI's clipboard carries no file on
 /// Windows, which is why this is here. Off Windows it answers
 /// `Unsupported`, and the caller uses the window's own clipboard.
 pub fn copy_picture(
-    file: &Path,
+    file: Option<&Path>,
     width: u32,
     height: u32,
     bgra: &[u8],

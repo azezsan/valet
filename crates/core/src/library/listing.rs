@@ -26,6 +26,9 @@ pub enum Show {
     #[default]
     All,
     Videos,
+    /// The videos that are not whole recordings: what was saved from
+    /// instant replay, cut from a recording or exported.
+    Clips,
     Screenshots,
     /// The kept items, whichever kind they are.
     Kept,
@@ -36,6 +39,7 @@ impl Show {
         match self {
             Self::All => true,
             Self::Videos => item.kind.is_video(),
+            Self::Clips => item.kind.is_clip(),
             Self::Screenshots => !item.kind.is_video(),
             Self::Kept => item.kept,
         }
@@ -56,6 +60,10 @@ impl Filter {
     /// item's title, its game or its match id, whatever the case. An empty
     /// search finds everything.
     pub fn finds(&self, item: &Item) -> bool {
+        // Asked of every item at every draw, and mostly with no search.
+        if self.search.trim().is_empty() {
+            return true;
+        }
         let fields = [
             Some(&item.title),
             item.group.as_ref(),
@@ -78,6 +86,7 @@ impl Filter {
 pub struct Counts {
     pub all: usize,
     pub videos: usize,
+    pub clips: usize,
     pub screenshots: usize,
     pub kept: usize,
 }
@@ -149,14 +158,30 @@ pub struct Listing {
     /// False until the first scan has been taken in.
     scanned: bool,
     new: HashSet<PathBuf>,
+    /// When the library was last looked at, before this listing.
+    looked_at: Option<SystemTime>,
 }
 
 impl Listing {
+    /// A listing for a library that was last looked at then: what was made
+    /// since is new.
+    pub fn looked_at(then: Option<SystemTime>) -> Self {
+        Self {
+            looked_at: then,
+            ..Self::default()
+        }
+    }
+
     /// Takes in a scan's items, as [`super::Index::list`] returns them.
-    /// Items not seen by the scan before are new, except on the first
-    /// scan. A filter on a folder that no longer holds anything resets.
+    /// Items not seen by the scan before are new. On the first scan those
+    /// made since the library was last looked at are. A filter on a folder
+    /// that no longer holds anything resets.
     pub fn scanned(&mut self, items: Vec<Item>) {
-        if self.scanned {
+        if !self.scanned {
+            let since = |item: &&Item| self.looked_at.is_some_and(|then| item.modified > then);
+            let made = items.iter().filter(since);
+            self.new = made.map(|item| item.path.clone()).collect();
+        } else {
             let known: HashSet<&PathBuf> = self.items.iter().map(|item| &item.path).collect();
             let arrived: Vec<PathBuf> = items
                 .iter()
@@ -177,6 +202,11 @@ impl Listing {
         {
             self.filter.group = None;
         }
+    }
+
+    /// The item at `path` was opened: it is not new any more.
+    pub fn seen(&mut self, path: &Path) {
+        self.new.remove(path);
     }
 
     /// The page was opened again: nothing is new any more.
@@ -245,8 +275,8 @@ impl Listing {
         }
     }
 
-    /// The counts beside All, Videos, Screenshots and Kept, in the folder
-    /// shown and of what the search finds.
+    /// The counts beside All, Videos, Clips, Screenshots and Kept, in the
+    /// folder shown and of what the search finds.
     pub fn counts(&self) -> Counts {
         let mut counts = Counts::default();
         for item in self.in_group() {
@@ -256,6 +286,7 @@ impl Listing {
             } else {
                 counts.screenshots += 1;
             }
+            counts.clips += usize::from(item.kind.is_clip());
             counts.kept += usize::from(item.kept);
         }
         counts
@@ -298,6 +329,32 @@ impl Listing {
             .filter(|(_, item)| takes(item))
             .map(|(place, _)| place)
             .collect()
+    }
+
+    /// The files at the places from `one` to `other` as the page shows
+    /// them, both among them, whichever comes first. Only `other` when
+    /// `one` is not shown.
+    pub fn between(&self, one: &Path, other: &Path) -> Vec<PathBuf> {
+        let shown = self.shown();
+        let place = |path: &Path| {
+            shown
+                .iter()
+                .position(|place| self.items[*place].path == path)
+        };
+        let (Some(from), Some(to)) = (place(one), place(other)) else {
+            return vec![other.to_path_buf()];
+        };
+        shown[from.min(to)..=from.max(to)]
+            .iter()
+            .map(|place| self.items[*place].path.clone())
+            .collect()
+    }
+
+    /// The items at `paths` were removed: they are gone from the page
+    /// ahead of the next scan.
+    pub fn removed(&mut self, paths: &[PathBuf]) {
+        self.items.retain(|item| !paths.contains(&item.path));
+        self.new.retain(|path| !paths.contains(path));
     }
 
     /// The page from the top: each heading that has items, then its cards
@@ -514,6 +571,7 @@ mod tests {
         let all = Counts {
             all: 5,
             videos: 3,
+            clips: 0,
             screenshots: 2,
             kept: 0,
         };
@@ -540,6 +598,80 @@ mod tests {
         listing.show(Show::Kept);
 
         assert_eq!(page(&listing, 4), ["# Today", "b d"]);
+    }
+
+    #[test]
+    fn clips_are_the_videos_that_are_not_whole_recordings() {
+        let of_kind = |path: &str, made: &str, kind: Kind| Item {
+            kind,
+            ..item(path, made)
+        };
+        let mut listing = listing(vec![
+            item("Deadlock/match.mp4", "2026-12-10T20:00:00"),
+            of_kind("Deadlock/ace.mp4", "2026-12-10T19:00:00", Kind::Clip),
+            of_kind("Deadlock/edit.mp4", "2026-12-10T18:00:00", Kind::Export),
+            item("Deadlock/shot.png", "2026-12-10T17:00:00"),
+        ]);
+        let counts = listing.counts();
+        assert_eq!((counts.videos, counts.clips), (3, 2));
+
+        listing.show(Show::Clips);
+
+        assert_eq!(page(&listing, 4), ["# Today", "ace edit"]);
+    }
+
+    #[test]
+    fn a_range_runs_over_what_is_shown_from_either_end() {
+        let mut listing = mixed();
+        let range = |listing: &Listing, one: &str, other: &str| {
+            let files = listing.between(Path::new(one), Path::new(other));
+            let title = |file: PathBuf| file.file_stem().unwrap().to_string_lossy().into_owned();
+            files.into_iter().map(title).collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            range(&listing, "Deadlock/a.mp4", "Hades II/c.mp4"),
+            ["a", "b", "c"]
+        );
+        assert_eq!(
+            range(&listing, "Hades II/c.mp4", "Deadlock/a.mp4"),
+            ["a", "b", "c"]
+        );
+
+        // What the filter leaves out is not in it.
+        listing.show(Show::Videos);
+        assert_eq!(
+            range(&listing, "Deadlock/a.mp4", "Hades II/c.mp4"),
+            ["a", "c"]
+        );
+        assert_eq!(range(&listing, "Deadlock/b.png", "Hades II/d.mp4"), ["d"]);
+    }
+
+    #[test]
+    fn what_was_removed_is_gone_before_the_next_scan() {
+        let mut listing = mixed();
+
+        listing.removed(&["Deadlock/a.mp4".into(), "loose.png".into()]);
+
+        assert_eq!(page(&listing, 4), ["# Today", "b c d"]);
+        assert_eq!(listing.counts().all, 3);
+    }
+
+    #[test]
+    fn what_was_made_since_the_library_was_last_looked_at_is_new() {
+        let mut listing = Listing::looked_at(Some(at("2026-12-10T18:30:00")));
+
+        listing.scanned(mixed().items().to_vec());
+
+        let new = listing.items().iter().filter(|item| listing.is_new(item));
+        let titles: Vec<_> = new.map(|item| item.title.as_str()).collect();
+        assert_eq!(titles, ["a", "b"]);
+
+        // Opening one is looking at it.
+        listing.seen(Path::new("Deadlock/a.mp4"));
+
+        assert!(!listing.is_new(&listing.items()[0]));
+        assert!(listing.is_new(&listing.items()[1]));
     }
 
     #[test]
@@ -571,6 +703,7 @@ mod tests {
             Counts {
                 all: 2,
                 videos: 1,
+                clips: 0,
                 screenshots: 1,
                 kept: 0,
             }
@@ -732,6 +865,7 @@ mod tests {
             Counts {
                 all: 2,
                 videos: 1,
+                clips: 0,
                 screenshots: 1,
                 kept: 0,
             }

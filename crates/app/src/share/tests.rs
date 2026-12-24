@@ -390,6 +390,84 @@ fn a_drag_by_the_middle_moves_the_whole_part(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn i_and_o_start_and_end_the_part_where_the_preview_is(cx: &mut TestAppContext) {
+    let mut f = Fixture::new();
+    let video = f.put_video("Deadlock/a.mp4", 6);
+    f.share(&video, cx);
+    assert_eq!(shown(CUT, cx), "0:00.0 to 0:06.0 (6.0 s)");
+
+    press("right", cx);
+    press("right", cx);
+    press("i", cx);
+    assert_eq!(shown(CUT, cx), "0:02.0 to 0:06.0 (4.0 s)");
+
+    press("right", cx);
+    press("shift-right", cx);
+    press("o", cx);
+    assert_eq!(shown(CUT, cx), "0:02.0 to 0:03.1 (1.1 s)");
+
+    // The buttons do the same.
+    press("left", cx);
+    click(START_HERE, cx);
+    assert_eq!(shown(CUT, cx), "0:02.1 to 0:03.1 (1.0 s)");
+    press("right", cx);
+    press("right", cx);
+    click(END_HERE, cx);
+    assert_eq!(shown(CUT, cx), "0:02.1 to 0:04.1 (2.0 s)");
+}
+
+#[gpui_kit::test]
+fn a_press_on_the_strip_of_a_whole_video_moves_the_preview_there(cx: &mut TestAppContext) {
+    let mut f = Fixture::new();
+    let video = f.put_video("Deadlock/a.mp4", 4);
+    f.share(&video, cx);
+
+    drag(0.25, 0.75, cx);
+
+    assert_eq!(shown(CUT, cx), "0:00.0 to 0:04.0 (4.0 s)");
+    assert_eq!(shown(PREVIEW_STATE, cx), "Paused at 0:03.0");
+    in_window(cx, |window, _| {
+        let (strip, line) = (window.find(STRIP).bounds(), window.find(PLAYHEAD).bounds());
+        let along = (line.left() - strip.left()) / strip.size.width;
+        assert!((along - 0.75).abs() < 0.01, "{along}");
+    });
+}
+
+#[gpui_kit::test]
+fn the_panel_opens_where_the_player_was(cx: &mut TestAppContext) {
+    let mut f = Fixture::new();
+    let video = f.put_video("Deadlock/a.mp4", 12);
+    f.start(false, cx);
+    send(f.events.as_ref().unwrap(), AppEvent::PlayVideo(video), cx);
+    until("showed the video", cx, |cx| is_shown(player::PICTURE, cx));
+    press("space", cx);
+    press("5", cx);
+
+    press("s", cx);
+
+    assert_eq!(shown(PREVIEW_STATE, cx), "Paused at 0:06.0");
+    // The part is still the whole video.
+    assert_eq!(shown(CUT, cx), "0:00.0 to 0:12.0 (12.0 s)");
+}
+
+#[gpui_kit::test]
+fn the_preview_does_not_move_when_the_part_grows_too_long_for_the_size(cx: &mut TestAppContext) {
+    let mut f = Fixture::new();
+    let video = f.put_video("Deadlock/a.mp4", 12);
+    sizes_are(fs::metadata(&video).unwrap().len() / 2, cx);
+    f.share(&video, cx);
+    let preview =
+        |cx: &mut TestAppContext| in_window(cx, |window, _| window.find(PREVIEW).bounds());
+    assert!(is_shown(NOTE, cx), "it is too long to start with");
+    let with_the_note = preview(cx);
+
+    click(size_id(CopySize::Original), cx);
+
+    assert!(!is_shown(NOTE, cx));
+    assert_eq!(preview(cx), with_the_note);
+}
+
+#[gpui_kit::test]
 fn a_click_or_space_plays_the_part_and_it_stops_at_its_end(cx: &mut TestAppContext) {
     let mut f = Fixture::new();
     let video = f.put_video("Deadlock/a.mp4", 3);

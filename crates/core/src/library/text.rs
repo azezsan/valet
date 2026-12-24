@@ -39,8 +39,9 @@ pub fn size_text(bytes: u64) -> String {
 }
 
 /// When an item was made, as much as its heading leaves unsaid: the time
-/// under Today and Yesterday, the weekday and time under This week, and
-/// the date under the rest.
+/// under Today and Yesterday, the weekday and time under This week, the
+/// day and time under This month, and the date under Older. Two videos of
+/// one evening are told apart by the time.
 pub fn when_text(made: SystemTime, heading: Heading, zone: &TimeZone) -> String {
     let Ok(made) = Timestamp::try_from(made) else {
         return String::new();
@@ -48,7 +49,8 @@ pub fn when_text(made: SystemTime, heading: Heading, zone: &TimeZone) -> String 
     let format = match heading {
         Heading::Today | Heading::Yesterday => "%H:%M",
         Heading::ThisWeek => "%a %H:%M",
-        Heading::ThisMonth | Heading::Older => "%b %-d, %Y",
+        Heading::ThisMonth => "%b %-d, %H:%M",
+        Heading::Older => "%b %-d, %Y",
     };
     zone.to_datetime(made).strftime(format).to_string()
 }
@@ -90,7 +92,7 @@ mod tests {
         assert_eq!(when(Heading::Today), "21:03");
         assert_eq!(when(Heading::Yesterday), "21:03");
         assert_eq!(when(Heading::ThisWeek), "Tue 21:03");
-        assert_eq!(when(Heading::ThisMonth), "Dec 8, 2026");
+        assert_eq!(when(Heading::ThisMonth), "Dec 8, 21:03");
         assert_eq!(when(Heading::Older), "Dec 8, 2026");
     }
 }

@@ -145,40 +145,43 @@ impl Playback {
     /// at the remembered volume; one that is not is silent and leaves the
     /// output alone.
     pub fn open(video: &Path, heard: bool, cx: &mut App) -> Result<Self, Error> {
-        Self::open_at_most(video, heard, MAX_PICTURE_WIDTH, cx)
+        Self::over(video, heard, false, cx)
     }
 
     /// Opens `video` as a card's hover preview (#43): silent, looping and
     /// already playing, its pictures decoded no wider than `widest`
-    /// pixels, so that showing them costs the page little.
-    pub fn open_hover_preview(video: &Path, widest: u32, cx: &mut App) -> Result<Self, Error> {
-        let playback = Self::open_at_most(video, false, widest.max(1), cx)?;
-        playback.player.set_looping(true);
-        playback.player.play();
-        Ok(playback)
+    /// pixels, so that showing them costs the page little. It asks nothing
+    /// of the app, so any thread can open it.
+    pub fn open_hover_preview(video: &Path, widest: u32) -> Result<Self, Error> {
+        let options = PlayerOptions {
+            max_width: widest.max(1),
+            ..PlayerOptions::default()
+        };
+        let room = Room::unknown();
+        let player = player_of(video, options, &room)?;
+        player.set_looping(true);
+        player.play();
+        Ok(Self {
+            player,
+            picture: None,
+            starts: None,
+            heard: false,
+            video: video.to_path_buf(),
+            room,
+        })
     }
 
     /// Look back (#89): opens a recording that is still being written, as
     /// [`open`](Self::open) does. Its player's length grows as the
     /// recorder writes, and playing waits at the end of what is written.
     pub fn follow(video: &Path, heard: bool, cx: &mut App) -> Result<Self, Error> {
-        Self::over(video, heard, MAX_PICTURE_WIDTH, true, cx)
+        Self::over(video, heard, true, cx)
     }
 
-    fn open_at_most(video: &Path, heard: bool, widest: u32, cx: &mut App) -> Result<Self, Error> {
-        Self::over(video, heard, widest, false, cx)
-    }
-
-    fn over(
-        video: &Path,
-        heard: bool,
-        widest: u32,
-        following: bool,
-        cx: &mut App,
-    ) -> Result<Self, Error> {
+    fn over(video: &Path, heard: bool, following: bool, cx: &mut App) -> Result<Self, Error> {
         let options = PlayerOptions {
             sound: if heard { sound::format(cx) } else { None },
-            max_width: widest,
+            max_width: MAX_PICTURE_WIDTH,
             ..PlayerOptions::default()
         };
         if heard {
@@ -265,6 +268,18 @@ impl Playback {
     /// The picture on show, to draw with `img(..)`.
     pub fn picture(&self) -> Option<Arc<RenderImage>> {
         self.picture.clone()
+    }
+
+    /// The picture on show, for the video that takes this one's place to
+    /// show until its own first one comes: see [`take_over`](Self::take_over).
+    pub fn hand_over(&mut self) -> Option<Arc<RenderImage>> {
+        self.picture.take()
+    }
+
+    /// Shows `picture`, of the video this one takes the place of, until
+    /// its own first one comes.
+    pub fn take_over(&mut self, picture: Arc<RenderImage>) {
+        self.picture.get_or_insert(picture);
     }
 
     /// Takes the app's sound output again, after another video had it.
@@ -451,7 +466,7 @@ mod tests {
         .make();
 
         let playback = cx
-            .update(|cx| Playback::open_hover_preview(file.path(), 320, cx))
+            .update(|_| Playback::open_hover_preview(file.path(), 320))
             .unwrap();
 
         let started = Instant::now();
