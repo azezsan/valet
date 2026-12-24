@@ -6,14 +6,16 @@
 //! is one whole choice: it is saved and reaches the engine as it is
 //! flipped.
 
+use gpui_kit::assets::IconName;
+use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme, StyledExt, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, ElementId, Entity, SharedString, Subscription, Window, div};
+use gpui_kit::{Context, ElementId, Entity, SharedString, Subscription, Window};
 use recorder_core::settings::Settings;
 
 use crate::settings::SettingsStore;
+use crate::ui::{self, Banner, Section, Setting, Tone};
 
 /// The page's name in the sidebar.
 pub const PAGE: &str = "Games";
@@ -25,8 +27,7 @@ pub const NO_GAMES: &str = "no-games";
 /// Why the last flip was not saved.
 pub const ERROR: &str = "games-error";
 
-pub const NO_GAMES_YET: &str = "No game has been seen yet. A game is listed here the first time \
-                                it runs.";
+pub const NO_GAMES_YET: &str = "Nothing here yet. A game shows up the first time you play it.";
 
 /// The element id of the switch of the game with this process.
 pub fn game_switch(process: &str) -> ElementId {
@@ -60,67 +61,73 @@ impl GamesPage {
 impl Render for GamesPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let saved = self.store.read(cx).saved.clone();
-        let muted = cx.theme().muted_foreground;
+        let error = self
+            .error
+            .clone()
+            .map(|message| Banner::new(Tone::Problem, Label::new(message).id(ERROR)));
 
-        let play_sessions = v_flex()
-            .gap_1()
-            .child(
-                Switch::new(RECORD_PLAY_SESSIONS)
-                    .label("Record games that have no match detection")
-                    .checked(saved.record_play_sessions)
-                    .on_change(cx.listener(|this, checked: &bool, _, cx| {
-                        let checked = *checked;
-                        this.change(|settings| settings.record_play_sessions = checked, cx);
-                    })),
-            )
-            .child(div().text_sm().text_color(muted).child(
-                "Such a game gets one recording per play session, from the moment it is in \
-                 front until it closes. Off, only matches are recorded.",
-            ));
-
-        let games = v_flex()
-            .gap_2()
-            .child(div().text_sm().font_medium().child("Record automatically"))
-            .when(saved.games.is_empty(), |list| {
-                list.child(
-                    Label::new(NO_GAMES_YET)
-                        .id(NO_GAMES)
-                        .text_sm()
-                        .text_color(muted),
+        let every_game = Section::untitled().row(
+            Setting::new("Record every game")
+                .help(
+                    "From the moment you start playing until you close the game. Off, only \
+                     games with matches Valet knows, like Deadlock, are recorded.",
                 )
-            })
-            .children(saved.games.iter().map(|game| {
-                let process = game.process.clone();
-                Switch::new(game_switch(&game.process))
-                    .label(game.name.clone())
-                    .checked(game.record)
-                    .on_change(cx.listener(move |this, checked: &bool, _, cx| {
-                        let checked = *checked;
-                        this.change(
-                            |settings| {
-                                for game in &mut settings.games {
-                                    if game.process == process {
-                                        game.record = checked;
-                                    }
-                                }
-                            },
-                            cx,
-                        );
-                    }))
-            }));
+                .control(
+                    Switch::new(RECORD_PLAY_SESSIONS)
+                        .accessibility_label("Record every game")
+                        .checked(saved.record_play_sessions)
+                        .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                            let checked = *checked;
+                            this.change(|settings| settings.record_play_sessions = checked, cx);
+                        })),
+                ),
+        );
 
-        div().id("games").size_full().overflow_y_scroll().child(
-            v_flex()
-                .gap_5()
-                .p_6()
-                .child(play_sessions)
-                .child(games)
-                .children(self.error.clone().map(|message| {
-                    Label::new(message)
-                        .id(ERROR)
-                        .text_sm()
-                        .text_color(cx.theme().danger)
-                })),
+        let games = saved.games.iter().map(|game| {
+            let process = game.process.clone();
+            Setting::new(game.name.clone())
+                .icon(IconName::Gamepad2)
+                .control(
+                    Switch::new(game_switch(&game.process))
+                        .accessibility_label(game.name.clone())
+                        .checked(game.record)
+                        .on_change(cx.listener(move |this, checked: &bool, _, cx| {
+                            let checked = *checked;
+                            this.change(
+                                |settings| {
+                                    for game in &mut settings.games {
+                                        if game.process == process {
+                                            game.record = checked;
+                                        }
+                                    }
+                                },
+                                cx,
+                            );
+                        })),
+                )
+        });
+        let none = saved.games.is_empty().then(|| {
+            Label::new(NO_GAMES_YET)
+                .id(NO_GAMES)
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+        });
+        let seen = Section::new("Your games")
+            .about("Turn off a game to never record it.")
+            .rows(games)
+            .rows(none);
+
+        let parts = [every_game, seen].map(IntoElement::into_any_element);
+        ui::page(
+            "games",
+            PAGE,
+            "Valet starts recording by itself when you play.",
+            cx,
+            error
+                .map(IntoElement::into_any_element)
+                .into_iter()
+                .chain(parts)
+                .collect(),
         )
     }
 }

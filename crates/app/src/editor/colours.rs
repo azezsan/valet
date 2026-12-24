@@ -12,18 +12,19 @@
 //! draw the edit as it now is (`Open::show`, #66). The renderer draws
 //! each picture in the colours the edit has where the picture starts.
 
+use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::slider::{Slider as SliderBar, SliderEvent, SliderState};
-use gpui_kit::component::{ActiveTheme, Disableable, Selectable, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, ElementId, Entity, Subscription, Window, div, px};
+use gpui_kit::{ClickEvent, Context, ElementId, Entity, Subscription, Window, div, px};
 use recorder_core::edit::Edit;
 use recorder_core::edit::colours::{Colours, LOOKS, Look, SLIDERS, Slider};
 use recorder_core::edit::keys::Request;
 
-use super::{EditorView, Open};
+use super::{EditorView, Open, look};
 
 /// The tile that opens the panel and shuts it.
 pub const COLOURS: &str = "editor-colours";
@@ -214,9 +215,7 @@ impl EditorView {
 
     /// The tile that opens the panel.
     pub(super) fn colours_tile(&self, editable: bool, cx: &Context<Self>) -> impl IntoElement {
-        Button::new(COLOURS)
-            .label("Colours")
-            .selected(self.colours.open)
+        look::tile(COLOURS, IconName::Palette, "Colours", self.colours.open)
             .disabled(!editable)
             .on_click(cx.listener(|this, _, _, cx| this.ask(Request::Colours, cx)))
     }
@@ -233,9 +232,9 @@ impl EditorView {
         let places = open.chosen_places();
         let colours = open.colours();
         let whose = match places.len() {
-            0 => "Whole video".to_string(),
-            1 => "This part".to_string(),
-            count => format!("{count} parts"),
+            0 => "For the whole video".to_string(),
+            1 => "For the chosen part".to_string(),
+            count => format!("For the {count} chosen parts"),
         };
         // Nothing to take back: no part chosen has colours of its own,
         // or the video has none.
@@ -249,9 +248,9 @@ impl EditorView {
             false => own,
         };
 
-        let look = |look: Option<Look>| {
+        let pick = |look: Option<Look>| {
             let chosen = colours.look.map(|chosen| chosen.look) == look;
-            let name = look.map_or("No look", Look::name);
+            let name = look.map_or("None", Look::name);
             div()
                 .id(look_id(look))
                 .role(gpui_kit::Role::Button)
@@ -276,8 +275,8 @@ impl EditorView {
         let looks = h_flex()
             .flex_wrap()
             .gap_1()
-            .child(look(None))
-            .children(LOOKS.map(|l| look(Some(l))));
+            .child(pick(None))
+            .children(LOOKS.map(|look| pick(Some(look))));
 
         let row = |name: &'static str,
                    bar: &Entity<SliderState>,
@@ -326,23 +325,13 @@ impl EditorView {
                 )
             });
 
+        let close = cx.listener(|this, _: &ClickEvent, _, cx| this.ask(Request::Colours, cx));
         Some(
-            v_flex()
-                .id(PANEL)
-                .test_support()
-                .flex_none()
-                .w(px(320.))
-                .gap_3()
-                .p_3()
-                .rounded_md()
-                .border_1()
-                .border_color(theme.border)
-                .overflow_y_scroll()
+            look::sheet(PANEL, "Colours", Box::new(close), cx)
                 .child(
                     h_flex()
                         .gap_2()
                         .items_center()
-                        .child(Label::new("Colours"))
                         .child(
                             Label::new(whose)
                                 .id(WHOSE)

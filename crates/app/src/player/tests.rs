@@ -181,17 +181,15 @@ fn back_closes_the_player_and_the_library_is_there_again(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
-fn a_click_outside_the_player_closes_it(cx: &mut TestAppContext) {
+fn the_player_covers_everything_under_the_title_bar(cx: &mut TestAppContext) {
     let _file = playing_a_test_video(cx);
 
-    // The dimmed edge of the window, above and left of the player.
-    in_window(cx, |window, cx| {
-        let edge = point(px(5.), px(5.));
-        window.pointer_down(edge, MouseButton::Left, cx);
-        window.pointer_up(edge, MouseButton::Left, cx);
+    in_window(cx, |window, _| {
+        let player = window.find(PLAYER).bounds();
+        assert_eq!(player.origin.x, px(0.));
+        assert_eq!(player.size.width, window.viewport_size().width);
+        assert_eq!(player.bottom(), window.viewport_size().height);
     });
-
-    assert!(!is_shown(PLAYER, cx));
 }
 
 #[gpui_kit::test]

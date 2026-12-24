@@ -1,5 +1,5 @@
 //! The update controls: the app's version, the "Check for updates" button
-//! and how the latest update attempt is going. They sit on the status page.
+//! and how the latest update attempt is going. They sit on the General page.
 //!
 //! The attempt itself, and the rule that it never installs while a game
 //! runs, is `crate::update`; this view only starts one and shows its
@@ -7,11 +7,13 @@
 
 use gpui_kit::component::button::Button;
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, Entity, Subscription, Window};
+use gpui_kit::{Context, Entity, Subscription, Window, div, px};
 
+use crate::ui;
 use crate::update::{self, Progress};
+use crate::window::TITLE;
 
 /// The element id of the app's version.
 pub const VERSION: &str = "app-version";
@@ -57,10 +59,9 @@ impl UpdateControls {
 impl Render for UpdateControls {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let progress = self.progress.read(cx);
-        let muted = cx.theme().muted_foreground;
         let colour = match progress {
             Progress::Failed { .. } => cx.theme().danger,
-            _ => muted,
+            _ => cx.theme().muted_foreground,
         };
         let state = words(progress).map(|state| {
             Label::new(state)
@@ -68,26 +69,28 @@ impl Render for UpdateControls {
                 .text_sm()
                 .text_color(colour)
         });
-        v_flex()
-            .gap_2()
+        h_flex()
+            .gap_4()
+            .child(ui::mark(px(28.)))
             .child(
-                h_flex()
-                    .gap_3()
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().text_sm().font_medium().child(TITLE))
                     .child(
                         Label::new(concat!("Version ", env!("CARGO_PKG_VERSION")))
                             .id(VERSION)
                             .text_sm()
-                            .text_color(muted),
+                            .text_color(cx.theme().muted_foreground),
                     )
-                    .child(
-                        Button::new(CHECK_FOR_UPDATES)
-                            .label("Check for updates")
-                            .outline()
-                            .loading(progress.busy())
-                            .on_click(|_, _, cx| update::check_from_window(cx)),
-                    ),
+                    .children(state),
             )
-            .children(state)
+            .child(
+                Button::new(CHECK_FOR_UPDATES)
+                    .label("Check for updates")
+                    .loading(progress.busy())
+                    .on_click(|_, _, cx| update::check_from_window(cx)),
+            )
     }
 }
 
@@ -112,7 +115,7 @@ mod tests {
     use crate::update::LiveStatus;
     use crate::update::testing::{FakeRelease, updates};
 
-    /// The app as `main` starts it, with its window open on the status
+    /// The app as `main` starts it, with its window open on the general
     /// page, an updater that finds `release`, and no tray or engine thread.
     struct Fixture {
         /// Stands in for the engine thread and the update thread.
@@ -165,8 +168,8 @@ mod tests {
                 );
             });
             cx.run_until_parked();
-            // The update controls are on the status page.
-            crate::app::tests::open_page(crate::pages::status::PAGE, cx);
+            // The update controls are on the General page.
+            crate::app::tests::open_page(crate::pages::settings::GENERAL, cx);
             Self { events, quits }
         }
 

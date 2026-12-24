@@ -8,17 +8,19 @@
 //! (`recorder_core::edit::vertical`), and the renderer draws it for the
 //! preview and the export alike.
 
+use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
-use gpui_kit::component::{ActiveTheme, Disableable, Selectable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, ElementId, Entity, ParentElement, Styled, Subscription, div, px};
+use gpui_kit::{ClickEvent, Context, ElementId, Entity, ParentElement, Styled, Subscription, div};
 use recorder_core::edit::keys::Request;
 use recorder_core::edit::vertical::Vertical;
 
-use super::{EditorView, Open};
+use super::{EditorView, Open, look};
+use crate::ui;
 
 /// The 9:16 tile.
 pub const TILE: &str = "editor-vertical";
@@ -100,15 +102,14 @@ impl EditorView {
 
     /// The 9:16 tile.
     pub(super) fn vertical_tile(&self, open: &Open, cx: &Context<Self>) -> Button {
-        let tile = Button::new(TILE)
-            .label("9:16")
-            .disabled(open.error.is_some())
-            .on_click(cx.listener(|this, _, _, cx| this.ask(Request::VerticalSheet, cx)));
-        if open.vertical.is_some() {
-            tile.primary()
-        } else {
-            tile
-        }
+        look::tile(
+            TILE,
+            IconName::Smartphone,
+            "Vertical",
+            open.vertical.is_some(),
+        )
+        .disabled(open.error.is_some())
+        .on_click(cx.listener(|this, _, _, cx| this.ask(Request::VerticalSheet, cx)))
     }
 
     /// The 9:16 sheet, when it is open.
@@ -135,12 +136,14 @@ impl EditorView {
                 .aria_selected(chosen)
                 .test_support()
                 .child(
-                    Button::new(ElementId::Name(format!("{id}-button").into()))
-                        .label(label)
-                        .selected(chosen)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.ask(Request::Vertical(vertical), cx);
-                        })),
+                    ui::choice(
+                        ElementId::Name(format!("{id}-button").into()),
+                        label,
+                        chosen,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.ask(Request::Vertical(vertical), cx);
+                    })),
                 )
         };
         let crop = Vertical::Crop {
@@ -162,18 +165,15 @@ impl EditorView {
                         .child(Slider::new(&sheet.position).accessibility_label("Position")),
                 )
         });
+        let close = cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.ask(Request::VerticalSheet, cx);
+        });
         Some(
-            v_flex()
-                .id(SHEET)
-                .test_support()
-                .w(px(220.))
-                .flex_shrink_0()
-                .gap_3()
-                .p_3()
-                .rounded_md()
-                .border_1()
-                .border_color(cx.theme().border)
-                .child(Label::new("Vertical 9:16"))
+            look::sheet(SHEET, "Vertical video", Box::new(close), cx)
+                .child(look::about(
+                    "Fills a phone's screen: for TikTok, Reels and Shorts.",
+                    cx,
+                ))
                 .child(
                     h_flex()
                         .gap_2()

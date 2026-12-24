@@ -87,7 +87,7 @@ The picture of one chosen app's window. The built-in recorder uses it while apps
 _Avoid_: Window capture (that is OBS's word for the source)
 
 **Capture notice**:
-The sentence that says why the screen is recorded in place of the chosen apps. It shows on the capture page and in the activity while that is so.
+The sentence that says why the screen is recorded in place of the chosen apps. It shows on the Recording page and in the activity while that is so.
 
 **Attach**:
 What the game capture does to get into a game. It is tried a set number of times for each run of a game and then given up.
@@ -137,7 +137,7 @@ One way a game that makes recording fall behind is recorded with less work: ligh
 _Avoid_: Downgrade, degrade, fallback (that is an encoder that did not start)
 
 **HDR recording**:
-A recording that keeps the game's brightness: HDR10, in ten bits, as HEVC or AV1. It is made only when HDR is chosen on the Quality page and the screen is in Windows HDR; any other recording is a normal one.
+A recording that keeps the game's brightness: HDR10, in ten bits, as HEVC or AV1. It is made only when HDR is chosen on the Recording page and the screen is in Windows HDR; any other recording is a normal one.
 _Avoid_: HDR video, 10-bit recording
 
 **Normal brightness**:
@@ -254,8 +254,12 @@ _Avoid_: Headroom, buffer
 ### Recovery
 
 **Notice**:
-One sentence on the Status page saying what is wrong with recording right now. Several things can be wrong at once; only the most important notice shows.
-_Avoid_: Alert, warning, banner, toast
+One sentence in a banner at the top of the window saying what is wrong with recording right now. Several things can be wrong at once; only the most important notice shows.
+_Avoid_: Alert, warning, toast
+
+**Recorder card**:
+The card at the foot of the sidebar, on every page: whether the app records now, what and for how long, with the buttons to start or stop, save a clip and take a screenshot.
+_Avoid_: Status page, dashboard, widget
 
 **Stall**:
 Ten seconds with no new encoded picture, while a recording starts or runs.
@@ -326,7 +330,7 @@ Asking the provider to make a file online only once it is uploaded. The setting 
 _Avoid_: Dehydrate, unpin, evict
 
 **Share panel**:
-What opens over the window to share one video: its picture, the trim strip, and a tile for each place it can go. Copy is the first tile.
+What opens over the window to share one video: its picture, the trim strip, and a card for each way it can go: copied to paste anywhere, posted to a site, or sent to a phone. Copy is the first card.
 _Avoid_: Share dialog, share sheet
 
 **Trim strip**:
@@ -338,7 +342,7 @@ The size a shared copy is made to fit: Original, 20 MB, 50 MB or 500 MB. A megab
 _Avoid_: Preset, quality
 
 **Drag out**:
-Dragging a card of the library, or the handle in the share panel's Copy tile, into another app, which gets the file as a copy. A video that is not H.264 at normal brightness gets a shared copy that is, made at the first drag and handed over by the next.
+Dragging a card of the library, or the handle in the share panel's Copy card, into another app, which gets the file as a copy. A video that is not H.264 at normal brightness gets a shared copy that is, made at the first drag and handed over by the next.
 _Avoid_: Export, drop
 
 **Send to phone**:
@@ -500,8 +504,8 @@ A part whose footage plays from its end to its start, without sound. Only a stre
 _Avoid_: Reverse (as a noun), rewind
 
 **Hold**:
-A part that shows one picture, still and silent, for as long as it is set to: from a fifth of a second to ten.
-_Avoid_: Freeze, freeze frame, still
+A part that shows one picture, still and silent, for as long as it is set to: from a fifth of a second to ten. The window calls it Freeze, the word people know from other editors; the code and the documents call it a hold.
+_Avoid_: Freeze frame, still
 
 **Ease**:
 How neighbouring parts at different speeds go from one speed to the other over a moment, rather than at once, when the part is set to change smoothly.
@@ -514,6 +518,18 @@ _Avoid_: Timing, mode
 **Box**:
 The piece of the picture a blur hides, in shares of the picture's width and height. Unlike a zoom's area it has whatever shape was dragged. The code types it `Area`, the type of a zoom's area, without the zoom's rule about its shape.
 _Avoid_: Mask, region, rectangle
+
+**Tool rail**:
+The column of tools at the left of the video's editor and the picture's. One tool is open at a time.
+_Avoid_: Toolbar, sidebar
+
+**Sheet**:
+What a tool of the rail opens beside the picture: its settings, for the chosen part or for the whole edit.
+_Avoid_: Panel (that is the share panel and the export panel), inspector
+
+**Filmstrip**:
+The small pictures along a part's card on the editor's timeline, which show where in the video the part is.
+_Avoid_: Thumbnails (a thumbnail is on a library card)
 
 **Chip**:
 What shows a blur, an added sound or a text on the editor's timeline, under the parts: as wide as the time it lasts. A chip is dragged by its middle to move what it shows, dragged by an edge to trim it, and clicked to choose it.

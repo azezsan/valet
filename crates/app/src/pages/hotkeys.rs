@@ -1,4 +1,4 @@
-//! The Hotkeys page: every action with its key. Clicking a key's box and
+//! The Shortcuts page: every action with its hotkey. Clicking a key's box and
 //! pressing a key gives the action that key, saved at once; the core checks
 //! it first and the page shows why a key was refused
 //! (`recorder_core::hotkeys`). Escape leaves a box without changing its key.
@@ -15,25 +15,45 @@
 
 use std::sync::mpsc::Sender;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, Entity, FocusHandle, KeyDownEvent, Keystroke, Modifiers, MouseButton,
-    MouseDownEvent, NavigationDirection, SharedString, Subscription, Window, div,
+    App, Context, Div, Entity, FocusHandle, KeyDownEvent, Keystroke, Modifiers, MouseButton,
+    MouseDownEvent, NavigationDirection, Pixels, SharedString, Subscription, Window, div, px,
 };
 use recorder_core::controller::Combination;
 use recorder_core::hotkeys::{Action, Code, Control, Key};
 
 use crate::hotkeys::HotkeyListener;
 use crate::settings::{SaveError, SettingsStore};
+use crate::ui::{self, Section};
 
-/// The page's name on its tab.
-pub const PAGE: &str = "Hotkeys";
+/// The page's name in the sidebar.
+pub const PAGE: &str = "Shortcuts";
 /// Shown in the box of an action without a key.
-pub const NO_KEY: &str = "None";
+pub const NO_KEY: &str = "Not set";
+/// Every action, under what it is for.
+const GROUPS: [(&str, &[Action]); 3] = [
+    (
+        "Clips",
+        &[
+            Action::SaveClip,
+            Action::QuickClip,
+            Action::LookBack,
+            Action::PauseInstantReplay,
+        ],
+    ),
+    (
+        "Recording",
+        &[Action::Record, Action::PauseRecording, Action::Mark],
+    ),
+    ("Screenshots", &[Action::Screenshot]),
+];
+const BOX_WIDTH: Pixels = px(136.);
 /// Shown in a box while it waits for a key.
 pub const WAITING: &str = "Press a key…";
 const NOT_A_HOTKEY: &str = "That key cannot be a hotkey.";
@@ -233,9 +253,8 @@ impl HotkeysPage {
         cx.notify();
     }
 
-    /// The line under an action's key: its controller box, and what is said
-    /// about its combination.
-    fn buttons_row(
+    /// An action's controller box, with the button that empties it.
+    fn buttons_box(
         &self,
         action: Action,
         focus: &FocusHandle,
@@ -254,66 +273,22 @@ impl HotkeysPage {
             (false, Some(combination)) => combination.to_string().into(),
             (false, None) => NO_KEY.into(),
         };
-        let refusal = self.buttons_refused.clone().filter(|(of, _)| *of == action);
-        let warning = combination.and_then(|combination| combination.warning());
-        let theme = cx.theme();
-        let (muted, danger, warning_color) = (theme.muted_foreground, theme.danger, theme.warning);
-        let border = if waiting { theme.primary } else { theme.border };
-        let focus_on_click = focus.clone();
-        let buttons_box = div()
-            .id(buttons_box_id(action))
-            .test_support()
-            .track_focus(focus)
-            .min_w_40()
-            .px_3()
-            .py_1()
-            .border_1()
-            .border_color(border)
-            .rounded_md()
-            .cursor_pointer()
-            .on_click(move |_, window, cx| window.focus(&focus_on_click, cx))
+        let is_set = combination.is_some();
+        let clear = Button::new(buttons_clear_id(action)).on_click(cx.listener(
+            move |page, _, window, cx| {
+                page.give_buttons(action, None, window, cx);
+            },
+        ));
+        let label = Label::new(shown).id(buttons_id(action));
+        let buttons_box = key_box(buttons_box_id(action), focus, label, waiting, is_set, cx)
             // The box takes buttons, not keys. Escape leaves it.
             .on_key_down(cx.listener(|_, event: &KeyDownEvent, window, cx| {
                 cx.stop_propagation();
                 if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
                     window.blur(cx);
                 }
-            }))
-            .child(Label::new(shown).id(buttons_id(action)));
-        v_flex()
-            .gap_1()
-            .child(
-                h_flex()
-                    .gap_3()
-                    .items_center()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Label::new("On a controller").text_sm().text_color(muted)),
-                    )
-                    .child(buttons_box)
-                    .child(
-                        Button::new(buttons_clear_id(action))
-                            .ghost()
-                            .label("Clear")
-                            .on_click(cx.listener(move |page, _, window, cx| {
-                                page.give_buttons(action, None, window, cx);
-                            })),
-                    ),
-            )
-            .children(refusal.map(|(_, message)| {
-                Label::new(message)
-                    .id(buttons_refusal_id(action))
-                    .text_sm()
-                    .text_color(danger)
-            }))
-            .children(warning.map(|message| {
-                Label::new(message)
-                    .id(buttons_warning_id(action))
-                    .text_sm()
-                    .text_color(warning_color)
-            }))
+            }));
+        with_clear(buttons_box, clear, is_set && !waiting)
     }
 
     fn pressed(
@@ -381,7 +356,8 @@ impl HotkeysPage {
         })
     }
 
-    fn row(
+    /// An action's key box, with the button that empties it.
+    fn key_box(
         &self,
         action: Action,
         focus: &FocusHandle,
@@ -395,57 +371,157 @@ impl HotkeysPage {
             (false, Some(key)) => key.to_string().into(),
             (false, None) => NO_KEY.into(),
         };
-        let refusal = self.refused.clone().filter(|(of, _)| *of == action);
-        let theme = cx.theme();
-        let (border, danger) = (theme.border, theme.danger);
-        let border = if waiting { theme.primary } else { border };
+        let is_set = key.is_some();
         let middle = Self::button_pressed(action, Code::MouseMiddle, cx);
         let back = Self::button_pressed(action, Code::MouseBack, cx);
         let forward = Self::button_pressed(action, Code::MouseForward, cx);
-        let focus_on_click = focus.clone();
-        let key_box = div()
-            .id(box_id(action))
-            .test_support()
-            .track_focus(focus)
-            .min_w_40()
-            .px_3()
-            .py_1()
-            .border_1()
-            .border_color(border)
-            .rounded_md()
-            .cursor_pointer()
-            .on_click(move |_, window, cx| window.focus(&focus_on_click, cx))
+        let clear =
+            Button::new(clear_id(action)).on_click(cx.listener(move |page, _, window, cx| {
+                page.give(action, None, window, cx);
+            }));
+        let label = Label::new(shown).id(key_id(action));
+        let key_box = key_box(box_id(action), focus, label, waiting, is_set, cx)
             .on_key_down(cx.listener(move |page, event: &KeyDownEvent, window, cx| {
                 page.pressed(action, &event.keystroke, window, cx);
             }))
             .on_mouse_down(MouseButton::Middle, middle)
             .on_mouse_down(MouseButton::Navigate(NavigationDirection::Back), back)
-            .on_mouse_down(MouseButton::Navigate(NavigationDirection::Forward), forward)
-            .child(Label::new(shown).id(key_id(action)));
+            .on_mouse_down(MouseButton::Navigate(NavigationDirection::Forward), forward);
+        with_clear(key_box, clear, is_set && !waiting)
+    }
+
+    /// One action: what it does, its key and its controller buttons, and
+    /// what is said about them.
+    fn row(
+        &self,
+        action: Action,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let focus_of = |boxes: &[(Action, FocusHandle)]| {
+            boxes
+                .iter()
+                .find(|(of, _)| *of == action)
+                .map(|(_, focus)| focus.clone())
+        };
+        let key = focus_of(&self.boxes).map(|focus| self.key_box(action, &focus, window, cx));
+        let buttons =
+            focus_of(&self.button_boxes).map(|focus| self.buttons_box(action, &focus, window, cx));
+        let refused = |refused: &Option<(Action, SharedString)>, id| {
+            let refused = refused.clone().filter(|(of, _)| *of == action);
+            refused.map(|(_, message)| ui::problem(id, message, cx))
+        };
+        let warning = self
+            .store
+            .read(cx)
+            .saved
+            .controller_buttons
+            .combination(action)
+            .and_then(|combination| combination.warning())
+            .map(|message| {
+                Label::new(message)
+                    .id(buttons_warning_id(action))
+                    .text_sm()
+                    .text_color(cx.theme().warning)
+            });
         v_flex()
-            .gap_1()
+            .w_full()
+            .gap_2()
             .child(
                 h_flex()
+                    .w_full()
                     .gap_3()
-                    .items_center()
-                    .child(div().flex_1().min_w_0().child(Label::new(action.name())))
-                    .child(key_box)
                     .child(
-                        Button::new(clear_id(action))
-                            .ghost()
-                            .label("Clear")
-                            .on_click(cx.listener(move |page, _, window, cx| {
-                                page.give(action, None, window, cx);
-                            })),
-                    ),
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(div().text_sm().font_medium().child(action.name()))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(about(action)),
+                            ),
+                    )
+                    .children(key)
+                    .children(buttons),
             )
-            .children(refusal.map(|(_, message)| {
-                Label::new(message)
-                    .id(refusal_id(action))
-                    .text_sm()
-                    .text_color(danger)
-            }))
+            .children(refused(&self.refused, refusal_id(action)))
+            .children(refused(&self.buttons_refused, buttons_refusal_id(action)))
+            .children(warning)
     }
+}
+
+/// What an action does, for someone who meets it here.
+fn about(action: Action) -> &'static str {
+    match action {
+        Action::SaveClip => "Keeps the last minutes of your game.",
+        Action::QuickClip => "Keeps only the last seconds, once it is on under Clips.",
+        Action::LookBack => "Watch what just happened, over the game.",
+        Action::PauseInstantReplay => "For moments you do not want remembered.",
+        Action::Record => "Record by hand, whatever is on your screen.",
+        Action::PauseRecording => "The pause is left out of the video.",
+        Action::Mark => "Puts a mark on the video, to find the moment again.",
+        Action::Screenshot => "A picture of the game, saved in your library.",
+    }
+}
+
+/// The box that shows a shortcut, and waits for a new one once clicked.
+fn key_box(
+    id: SharedString,
+    focus: &FocusHandle,
+    label: Label,
+    waiting: bool,
+    is_set: bool,
+    cx: &App,
+) -> impl InteractiveElement + IntoElement + use<> {
+    let theme = cx.theme();
+    let border = if waiting { theme.primary } else { theme.input };
+    let ground = if is_set || waiting {
+        theme.secondary
+    } else {
+        theme.transparent
+    };
+    let text = if is_set || waiting {
+        theme.foreground
+    } else {
+        theme.muted_foreground
+    };
+    let focus_on_click = focus.clone();
+    div()
+        .id(id)
+        .test_support()
+        .track_focus(focus)
+        .w(BOX_WIDTH)
+        .h_8()
+        .flex()
+        .items_center()
+        .justify_center()
+        .px_2()
+        .border_1()
+        .border_color(border)
+        .bg(ground)
+        .hover(|style| style.border_color(theme.ring))
+        .rounded_lg()
+        .cursor_pointer()
+        .on_click(move |_, window, cx| window.focus(&focus_on_click, cx))
+        .child(label.text_sm().text_color(text).truncate())
+}
+
+/// A box with the button that empties it, which is there while it can be.
+fn with_clear(key_box: impl IntoElement, clear: Button, can_clear: bool) -> Div {
+    h_flex()
+        .flex_shrink_0()
+        .child(key_box)
+        .child(div().w_7().children(can_clear.then(|| {
+            clear
+                .ghost()
+                .xsmall()
+                .icon(IconName::X)
+                .tooltip("Clear")
+                .accessibility_label("Clear")
+        })))
 }
 
 /// The key a keystroke's modifiers and a code make. GPUI calls the Windows
@@ -471,35 +547,38 @@ impl Drop for HotkeysPage {
 impl Render for HotkeysPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
-        let boxes = self.boxes.clone();
-        let button_boxes = self.button_boxes.clone();
-        let rows: Vec<_> = boxes
-            .iter()
-            .zip(&button_boxes)
-            .map(|((action, focus), (_, buttons_focus))| {
-                v_flex()
-                    .gap_1()
-                    .child(self.row(*action, focus, window, cx))
-                    .child(self.buttons_row(*action, buttons_focus, window, cx))
-                    .into_any_element()
-            })
-            .collect();
-        v_flex()
-            .id("hotkeys")
-            .size_full()
-            .overflow_y_scroll()
-            .gap_4()
-            .p_6()
-            .child(
-                Label::new(
-                    "Click a key, then press the new one. For a controller, click its box, \
-                     press the buttons together and let go. Both work while a game is in \
-                     front.",
-                )
-                .text_sm()
-                .text_color(muted),
-            )
-            .children(rows)
+        let column = |icon, name: &'static str| {
+            h_flex()
+                .w(BOX_WIDTH + px(28.))
+                .gap_1p5()
+                .text_xs()
+                .text_color(muted)
+                .child(Icon::new(icon).size_3p5())
+                .child(name)
+        };
+        let columns = h_flex()
+            .w_full()
+            .px_4()
+            .gap_3()
+            .child(div().flex_1())
+            .child(column(IconName::Keyboard, "Keyboard or mouse"))
+            .child(column(IconName::Gamepad2, "Controller"));
+        let mut parts = vec![columns.into_any_element()];
+        for (title, actions) in GROUPS {
+            let mut section = Section::new(title);
+            for action in actions {
+                section = section.row(self.row(*action, window, cx));
+            }
+            parts.push(section.into_any_element());
+        }
+        ui::page(
+            "hotkeys",
+            PAGE,
+            "They work while you are in a game. Click one, then press the new keys, or the \
+             buttons on your controller together.",
+            cx,
+            parts,
+        )
     }
 }
 
@@ -508,8 +587,8 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::mpsc::{self, Receiver};
 
-    use gpui_kit::TestAppContext;
     use gpui_kit::test::{ClickOptions, TestWindowExt};
+    use gpui_kit::{TestAppContext, size};
     use recorder_core::controller::Combinations;
     use recorder_core::engine::Status;
     use recorder_core::hotkeys::Hotkeys;
@@ -527,7 +606,7 @@ mod tests {
         text.parse().unwrap()
     }
 
-    /// The app with a settings file, on the Hotkeys page.
+    /// The app with a settings file, on the Shortcuts page.
     struct Fixture {
         path: PathBuf,
         engine: Receiver<EngineRequest>,
@@ -580,6 +659,8 @@ mod tests {
             cx.run_until_parked();
             // GPUI reports focus only in the window that is in front.
             let window = cx.windows()[0];
+            // Tall enough for every action to be in view.
+            cx.simulate_window_resize(window, size(px(1280.), px(1400.)));
             cx.update_window(window, |_, window, _| window.activate_window())
                 .unwrap();
             cx.run_until_parked();
@@ -780,7 +861,7 @@ mod tests {
         f.click(box_id(Action::Record), cx);
         assert_eq!(f.told(), [Control::Suspend(true)]);
 
-        f.open(settings_page::PAGE, cx);
+        f.open(settings_page::GENERAL, cx);
 
         assert_eq!(f.told().last(), Some(&Control::Suspend(false)));
     }

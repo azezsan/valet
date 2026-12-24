@@ -11,9 +11,8 @@
 //! copies it.
 
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::button::Button;
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{ActiveTheme, Selectable, Sizable, v_flex};
+use gpui_kit::component::{ActiveTheme, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, ClipboardItem, Context, div};
 use recorder_core::posting::copy;
@@ -25,6 +24,7 @@ use recorder_core::site_browser::sites::streamable::STREAMABLE;
 use super::ShareView;
 use crate::posting::link::{Order, PanelOpen, Then};
 use crate::posting::{self, posting};
+use crate::ui;
 
 /// The Temporary link tile.
 pub const TILE: &str = "share-link";
@@ -132,10 +132,7 @@ impl ShareView {
             .aria_selected(is_chosen)
             .test_support()
             .child(
-                Button::new("share-link-button")
-                    .small()
-                    .label(link::TILE)
-                    .selected(is_chosen)
+                ui::choice("share-link-button", link::TILE, is_chosen)
                     .on_click(cx.listener(|this, _, _, cx| this.choose_site(&STREAMABLE, cx))),
             )
             .into_any_element()

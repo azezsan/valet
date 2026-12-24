@@ -22,6 +22,7 @@ use crate::pages::activity::Report;
 use crate::pages::setup::Checklist;
 use crate::settings::SettingsStore;
 use crate::tray::Tray;
+use crate::ui;
 use crate::update::{self, LiveStatus, Progress};
 use crate::window::{self, MainWindow};
 
@@ -45,7 +46,7 @@ pub enum AppEvent {
     GamesSeen(Vec<recorder_core::game::GameIdentity>),
     /// Exit now. Whatever was recording has already been stopped or saved.
     Quit,
-    /// The notice for the Status page changed: the most important thing
+    /// The notice for the banner at the top of the window changed: the most important thing
     /// wrong with recording, or nothing.
     Notice(Option<recorder_core::notices::Notice>),
     /// The capture notice changed: why the screen is recorded in place of
@@ -102,6 +103,7 @@ pub fn start(
     hidden: bool,
     cx: &mut App,
 ) {
+    ui::init(cx);
     let status = cx.new(|_| status);
     let settings = cx.new(|_| settings);
     let activity = cx.new(|_| Recent::default());
@@ -254,8 +256,11 @@ fn open_window(cx: &mut App) {
         window_min_size: Some(size(px(window::LEAST_SIZE.0), px(window::LEAST_SIZE.1))),
         titlebar: Some(TitlebarOptions {
             title: Some(window::TITLE.into()),
+            // The window draws its own title bar.
+            appears_transparent: true,
             ..TitlebarOptions::default()
         }),
+        app_owns_titlebar_drag: true,
         ..WindowOptions::default()
     };
     let opening = gpui_kit::open_window(options, cx, |window, cx| {
@@ -312,11 +317,11 @@ pub(crate) mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::pages::activity::{self, ENTRIES, NO_ACTIVITY, REPORT_OUTCOME, SAVE_REPORT};
+    use crate::pages::activity::{ENTRIES, NO_ACTIVITY, REPORT_OUTCOME, SAVE_REPORT};
     use crate::pages::setup::{self, SUMMARY};
-    use crate::pages::status::{self, MATCH_ID, NO_MATCH, NOTICE, PHASE};
+    use crate::pages::status::{NOTICE, PHASE};
     use crate::pages::test_recording::{RECORD, RESULT, TestRecorder};
-    use crate::pages::{games, instant_replay, library, settings};
+    use crate::pages::{games, hotkeys, instant_replay, library, quality, settings, sound};
 
     fn status(phase: Phase, match_id: Option<&str>) -> Status {
         Status::new(&DEADLOCK.name, phase, match_id.map(str::to_string), false)
@@ -444,6 +449,7 @@ pub(crate) mod tests {
             ready,
             title: title.into(),
             help: (!ready).then(|| format!("How to fix {id}.")),
+            needs_you: !ready,
             steps: Vec::new(),
         }
     }
@@ -456,24 +462,20 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
-    fn the_window_shows_the_phase_in_words_and_no_match_while_idle(cx: &mut TestAppContext) {
+    fn the_window_shows_the_phase_in_words(cx: &mut TestAppContext) {
         start_app(false, cx);
-        open_page(status::PAGE, cx);
 
         assert_eq!(shown(PHASE, cx), "Waiting for a game");
-        assert_eq!(shown(MATCH_ID, cx), NO_MATCH);
     }
 
     #[gpui_kit::test]
     fn the_window_follows_the_status_as_it_changes(cx: &mut TestAppContext) {
         let events = start_app(false, cx);
-        open_page(status::PAGE, cx);
 
         let recording = status(Phase::Recording, Some("81038409"));
         send(&events, AppEvent::Status(recording), cx);
 
         assert_eq!(shown(PHASE, cx), "Recording match 81038409");
-        assert_eq!(shown(MATCH_ID, cx), "81038409");
 
         send(
             &events,
@@ -482,14 +484,12 @@ pub(crate) mod tests {
         );
 
         assert_eq!(shown(PHASE, cx), "Deadlock is running");
-        assert_eq!(shown(MATCH_ID, cx), NO_MATCH);
     }
 
     #[gpui_kit::test]
-    fn the_status_page_shows_the_notice_while_something_is_wrong(cx: &mut TestAppContext) {
+    fn the_window_shows_the_notice_while_something_is_wrong(cx: &mut TestAppContext) {
         use recorder_core::notices::Notice;
         let events = start_app(false, cx);
-        open_page(status::PAGE, cx);
         assert_eq!(try_shown(NOTICE, cx), None, "nothing is wrong yet");
 
         let fallback = AppEvent::Notice(Some(Notice::EncoderFallback));
@@ -519,7 +519,6 @@ pub(crate) mod tests {
         send(&events, AppEvent::Notice(Some(other.clone())), cx);
 
         send(&events, AppEvent::ShowWindow, cx);
-        open_page(status::PAGE, cx);
 
         assert_eq!(shown(NOTICE, cx), other.text());
     }
@@ -527,13 +526,11 @@ pub(crate) mod tests {
     #[gpui_kit::test]
     fn the_window_says_which_game_is_being_recorded(cx: &mut TestAppContext) {
         let events = start_app(false, cx);
-        open_page(status::PAGE, cx);
 
         let recording = Status::new("Hollow Mole", Phase::Recording, None, false);
         send(&events, AppEvent::Status(recording), cx);
 
         assert_eq!(shown(PHASE, cx), "Recording Hollow Mole");
-        assert_eq!(shown(MATCH_ID, cx), NO_MATCH);
     }
 
     #[gpui_kit::test]
@@ -573,7 +570,6 @@ pub(crate) mod tests {
         );
 
         send(&events, AppEvent::ShowWindow, cx);
-        open_page(status::PAGE, cx);
 
         assert_eq!(shown(PHASE, cx), "Recording match 81038409");
     }
@@ -588,7 +584,7 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
-    fn the_activity_page_lists_what_happened_newest_first(cx: &mut TestAppContext) {
+    fn the_help_page_lists_what_happened_newest_first(cx: &mut TestAppContext) {
         let events = start_app(false, cx);
         send(&events, did(Level::Info, "Deadlock started"), cx);
         send(
@@ -597,16 +593,16 @@ pub(crate) mod tests {
             cx,
         );
 
-        open_page(activity::PAGE, cx);
+        open_page(setup::PAGE, cx);
 
         assert_eq!(entry_shown(0, cx), "match 42 was not recorded");
         assert_eq!(entry_shown(1, cx), "Deadlock started");
     }
 
     #[gpui_kit::test]
-    fn the_activity_page_follows_new_entries_while_it_is_open(cx: &mut TestAppContext) {
+    fn the_help_page_follows_new_entries_while_it_is_open(cx: &mut TestAppContext) {
         let events = start_app(false, cx);
-        open_page(activity::PAGE, cx);
+        open_page(setup::PAGE, cx);
         assert_eq!(shown(NO_ACTIVITY, cx), "Nothing has happened yet.");
 
         send(&events, did(Level::Info, "recording match 42"), cx);
@@ -620,7 +616,7 @@ pub(crate) mod tests {
         send(&events, did(Level::Info, "match 42 recorded"), cx);
 
         send(&events, AppEvent::ShowWindow, cx);
-        open_page(activity::PAGE, cx);
+        open_page(setup::PAGE, cx);
 
         assert_eq!(entry_shown(0, cx), "match 42 recorded");
     }
@@ -631,7 +627,7 @@ pub(crate) mod tests {
         cx.executor().allow_parking();
         let desktop = TempDir::new().unwrap();
         start_app_reporting_to(Some(desktop.path()), false, cx);
-        open_page(activity::PAGE, cx);
+        open_page(setup::PAGE, cx);
 
         click(SAVE_REPORT, cx);
 
@@ -651,7 +647,7 @@ pub(crate) mod tests {
     fn save_a_report_without_a_desktop_says_so(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
         start_app(false, cx);
-        open_page(activity::PAGE, cx);
+        open_page(setup::PAGE, cx);
 
         click(SAVE_REPORT, cx);
 
@@ -662,7 +658,7 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
-    fn the_setup_page_shows_the_checks_the_core_reports(cx: &mut TestAppContext) {
+    fn the_help_page_shows_the_checks_the_core_reports(cx: &mut TestAppContext) {
         let events = start_app(false, cx);
         open_page(setup::PAGE, cx);
         assert_eq!(shown(SUMMARY, cx), "Checking the setup…");
@@ -715,7 +711,7 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
-    fn the_setup_page_follows_the_checks_until_all_are_ready(cx: &mut TestAppContext) {
+    fn the_help_page_follows_the_checks_until_all_are_ready(cx: &mut TestAppContext) {
         let events = start_app(false, cx);
         open_page(setup::PAGE, cx);
         let folder = |ready| check("recordings-folder", ready, "The recordings folder");
@@ -730,7 +726,7 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
-    fn the_setup_page_has_a_test_recording_under_the_checks(cx: &mut TestAppContext) {
+    fn the_help_page_has_a_test_recording_under_the_checks(cx: &mut TestAppContext) {
         let events = start_app(false, cx);
         cx.update(|cx| {
             cx.set_global(TestRecorder::new(|| {
@@ -769,20 +765,19 @@ pub(crate) mod tests {
     fn every_page_is_reached_from_the_sidebar(cx: &mut TestAppContext) {
         start_app(false, cx);
         // Each page, by its name in the sidebar and something only it shows.
-        let pages: [(&str, &str); 8] = [
-            (status::PAGE, PHASE),
-            (setup::PAGE, SUMMARY),
-            (activity::PAGE, NO_ACTIVITY),
-            (settings::PAGE, settings::SAVE),
-            (games::PAGE, games::NO_GAMES),
-            (library::PAGE, library::MESSAGE),
+        let pages: [(&str, &str); 10] = [
+            (settings::GENERAL, settings::START_WITH_WINDOWS),
+            (settings::STORAGE_PAGE, settings::CHOOSE_FOLDER),
+            (quality::PAGE, crate::pages::capture::FULL_SCREEN),
             // Instant replay (#81).
             (instant_replay::PAGE, instant_replay::ON),
+            (sound::PAGE, sound::NOISE),
+            (games::PAGE, games::NO_GAMES),
+            (hotkeys::PAGE, "hotkey-record"),
             // Posting (#53).
-            (
-                crate::pages::accounts::PAGE,
-                crate::pages::accounts::SIGN_OUT_OF_ALL,
-            ),
+            (crate::pages::accounts::PAGE, "account-button-youtube"),
+            (setup::PAGE, SUMMARY),
+            (library::PAGE, library::MESSAGE),
         ];
 
         for (page, sign) in pages {
@@ -806,20 +801,45 @@ pub(crate) mod tests {
         let (width, height) = window::LEAST_SIZE;
         cx.simulate_window_resize(window, size(px(width), px(height)));
 
-        // The last page in the sidebar is the one a narrow window hid.
-        open_page(games::PAGE, cx);
+        // The last page in the sidebar is the one a small window hides
+        // first.
+        open_page(setup::PAGE, cx);
 
-        assert_eq!(shown(games::NO_GAMES, cx), games::NO_GAMES_YET);
+        assert_eq!(shown(SUMMARY, cx), "Checking the setup…");
+    }
 
-        // Instant replay (#81): the last page in the sidebar.
-        open_page(instant_replay::PAGE, cx);
+    #[gpui_kit::test]
+    fn what_is_left_to_set_up_is_said_over_the_library_and_leads_to_the_checks(
+        cx: &mut TestAppContext,
+    ) {
+        let events = start_app(false, cx);
+        assert_eq!(try_shown(window::SETUP_NEEDED, cx), None);
+        let checks = vec![
+            check("recordings-folder", false, "Choose a recordings folder"),
+            check("encoder", false, "No video encoder was found"),
+        ];
+        send(&events, AppEvent::Setup(checks), cx);
 
-        let reached = cx
-            .update_window(window, |_, window, cx| {
-                window.render_frame(cx);
-                window.try_find(instant_replay::ON).is_some()
-            })
-            .unwrap();
-        assert!(reached, "the instant replay page is not shown");
+        assert_eq!(
+            shown(window::SETUP_NEEDED, cx),
+            "Choose a recordings folder, and 1 more to finish"
+        );
+        click(window::FINISH_SETUP, cx);
+
+        assert_eq!(shown(SUMMARY, cx), "2 of 2 need attention");
+        assert_eq!(
+            try_shown(window::SETUP_NEEDED, cx),
+            None,
+            "the page says it itself"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn an_empty_library_without_a_folder_leads_to_choosing_one(cx: &mut TestAppContext) {
+        start_app(false, cx);
+
+        click(library::CHOOSE_FOLDER, cx);
+
+        assert_eq!(shown(settings::FOLDER, cx), settings::NO_FOLDER);
     }
 }

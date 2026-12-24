@@ -378,7 +378,8 @@ fn a_code_expires_and_new_code_gives_another(cx: &mut TestAppContext) {
     f.start(cx);
     cx.update(|cx| {
         cx.set_global(Times(Options {
-            lives: Duration::from_millis(300),
+            // Long enough to read the address first, on a busy machine too.
+            lives: Duration::from_secs(2),
             ..Options::default()
         }));
     });
@@ -439,7 +440,7 @@ fn closing_the_card_stops_serving(cx: &mut TestAppContext) {
     send_files(&[&video], cx);
     let (at, path) = address(cx);
     in_window(cx, |window, cx| {
-        let edge = gpui_kit::point(gpui_kit::px(5.), gpui_kit::px(5.));
+        let edge = gpui_kit::point(gpui_kit::px(5.), gpui_kit::px(60.));
         window.pointer_down(edge, gpui_kit::MouseButton::Left, cx);
         window.pointer_up(edge, gpui_kit::MouseButton::Left, cx);
     });

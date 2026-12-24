@@ -20,7 +20,6 @@
 //! While the panel or what follows it is shown, the keys are the panel's:
 //! see [`EditorView::export_has_the_keys`].
 
-use gpui_kit::component::Selectable;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use recorder_core::edit::export_options::{
@@ -34,6 +33,11 @@ pub const PANEL: &str = "editor-export-panel";
 pub const NAME: &str = "editor-export-name";
 /// The folder the export goes to.
 pub const FOLDER: &str = "editor-export-folder";
+/// A video or a GIF.
+pub const VIDEO: &str = "editor-export-video";
+pub const GIF: &str = "editor-export-gif";
+/// Shows and hides the resolution, the frame rate and the format.
+pub const MORE: &str = "editor-export-more";
 pub const CHOOSE_FOLDER: &str = "editor-export-choose-folder";
 pub const REPLACE: &str = "editor-export-replace";
 /// About how big the file will be.
@@ -145,6 +149,8 @@ struct Choosing {
     /// Whether the edit only trims on key frames.
     copyable: bool,
     name: Entity<InputState>,
+    /// What most people never need is shown.
+    more: bool,
     _typed: Subscription,
 }
 
@@ -210,6 +216,7 @@ impl EditorView {
             source,
             options,
             name,
+            more: false,
             _typed: typed,
         });
         open.exporting.done = None;
@@ -471,63 +478,70 @@ impl EditorView {
     /// editor.
     pub(super) fn export_panel(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let open = self.open.as_ref()?;
-        let theme = cx.theme();
         let content = if let Some(done) = &open.exporting.done {
             self.done_content(done, cx)
         } else {
             self.choosing_content(open, open.exporting.choosing.as_ref()?, cx)
         };
-        Some(
-            div()
-                .id(PANEL)
-                .test_support()
-                .absolute()
-                .inset_0()
-                // Nothing under the panel is clicked.
-                .occlude()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(gpui_kit::black().opacity(0.6))
-                .child(
-                    v_flex()
-                        .gap_3()
-                        .p_4()
-                        .w(px(560.))
-                        .max_w(relative(0.95))
-                        .rounded_md()
-                        .border_1()
-                        .border_color(theme.border)
-                        .bg(theme.background)
-                        .child(content),
-                ),
-        )
+        Some(ui::dialog(PANEL, 560., content, cx).test_support())
     }
 
     fn done_content(&self, done: &Done, cx: &Context<Self>) -> gpui_kit::AnyElement {
         // The share panel takes videos.
         let is_video = done.file.extension().is_none_or(|ending| ending != "gif");
         v_flex()
-            .gap_3()
-            .child(Label::new(done.text.clone()).id(DONE_TEXT))
+            .gap_5()
+            .child(
+                h_flex()
+                    .gap_4()
+                    .child(ui::round_icon(IconName::Check, px(44.), cx.theme().success))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(
+                                Label::new(if is_video {
+                                    "Your video is ready"
+                                } else {
+                                    "Your GIF is ready"
+                                })
+                                .text_lg()
+                                .font_semibold(),
+                            )
+                            .child(
+                                Label::new(done.text.clone())
+                                    .id(DONE_TEXT)
+                                    .text_sm()
+                                    .text_color(cx.theme().muted_foreground),
+                            ),
+                    ),
+            )
             .child(
                 h_flex()
                     .gap_2()
                     .justify_end()
                     .child(
+                        Button::new(DONE)
+                            .ghost()
+                            .label("Done")
+                            .on_click(cx.listener(|this, _, _, cx| this.done_with_the_export(cx))),
+                    )
+                    .child(
+                        Button::new(OPEN_FOLDER)
+                            .icon(IconName::FolderOpen)
+                            .label("Show in folder")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.show_the_export_in_its_folder(cx);
+                            })),
+                    )
+                    .child(
                         Button::new(SHARE)
+                            .primary()
+                            .icon(IconName::Share2)
                             .label("Share")
                             .disabled(!is_video)
                             .on_click(cx.listener(|this, _, _, cx| this.share_the_export(cx))),
-                    )
-                    .child(Button::new(OPEN_FOLDER).label("Open folder").on_click(
-                        cx.listener(|this, _, _, cx| this.show_the_export_in_its_folder(cx)),
-                    ))
-                    .child(
-                        Button::new(DONE)
-                            .primary()
-                            .label("Done")
-                            .on_click(cx.listener(|this, _, _, cx| this.done_with_the_export(cx))),
                     ),
             )
             .into_any_element()
@@ -547,53 +561,72 @@ impl EditorView {
         let gif = options.format == Format::Gif;
         let replace = options.replace && !gif;
 
-        let row = |name: &'static str| {
-            h_flex().gap_2().items_center().child(
-                div()
-                    .w(px(96.))
-                    .flex_none()
-                    .child(Label::new(name).text_sm().text_color(muted)),
-            )
-        };
-        let choice = |ids: (ElementId, ElementId),
-                      label: String,
-                      chosen: bool,
-                      off: bool,
-                      choice: Choice| {
-            // The button draws the choice; the element around it says it,
-            // because a button's selected look is not told to a screen
-            // reader.
-            div()
-                .id(ids.0)
-                .role(gpui_kit::Role::RadioButton)
-                .aria_label(label.clone())
-                .aria_selected(chosen)
-                .test_support()
+        // A name over what it names.
+        let field = |name: &'static str, what: gpui_kit::AnyElement| {
+            v_flex()
+                .gap_1p5()
                 .child(
-                    Button::new(ids.1)
-                        .label(label)
-                        .selected(chosen)
-                        .disabled(off)
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.choose_option(choice, cx)),
-                        ),
+                    Label::new(name)
+                        .text_sm()
+                        .font_weight(gpui_kit::FontWeight::MEDIUM),
                 )
+                .child(what)
         };
+        let choice =
+            |ids: (ElementId, ElementId),
+             label: String,
+             chosen: bool,
+             off: bool,
+             choice: Choice| {
+                // The button draws the choice; the element around it says it,
+                // because a button's selected look is not told to a screen
+                // reader.
+                div()
+                    .id(ids.0)
+                    .role(gpui_kit::Role::RadioButton)
+                    .aria_label(label.clone())
+                    .aria_selected(chosen)
+                    .test_support()
+                    .child(ui::segment(ids.1, label, chosen).disabled(off).on_click(
+                        cx.listener(move |this, _, _, cx| this.choose_option(choice, cx)),
+                    ))
+                    .into_any_element()
+            };
 
-        let formats = Format::ALL.map(|format| {
+        // A person picks a video or a GIF; how a video is packed is for
+        // those who ask.
+        let kinds = [(VIDEO, "Video", false), (GIF, "GIF", true)].map(|(id, name, is_gif)| {
+            let format = match (is_gif, gif) {
+                (true, _) => Format::Gif,
+                (false, true) => Format::H264,
+                (false, false) => options.format,
+            };
             choice(
-                (format_id(format), (FORMATS.1, format_number(format)).into()),
-                format.label().to_string(),
-                options.format == format,
+                (id.into(), (id, 0usize).into()),
+                name.to_string(),
+                gif == is_gif,
                 false,
                 Choice::Format(format),
             )
         });
+        let formats = Format::ALL
+            .into_iter()
+            .filter(|format| *format != Format::Gif)
+            .map(|format| {
+                choice(
+                    (format_id(format), (FORMATS.1, format_number(format)).into()),
+                    format.label().to_string(),
+                    options.format == format,
+                    gif,
+                    Choice::Format(format),
+                )
+            });
         // The source's own, then what is under it.
         let heights = std::iter::once(None)
             .chain(source.lower_heights().into_iter().map(Some))
             .map(|height| {
-                let label = height.map_or("Source".to_string(), |height| format!("{height}p"));
+                let label =
+                    height.map_or("Same as video".to_string(), |height| format!("{height}p"));
                 choice(
                     (height_id(height), height_button_id(height)),
                     label,
@@ -606,7 +639,7 @@ impl EditorView {
         let rates = std::iter::once(None)
             .chain(source.lower_frame_rates().into_iter().map(Some))
             .map(|rate| {
-                let label = rate.map_or("Source".to_string(), |rate| format!("{rate} fps"));
+                let label = rate.map_or("Same as video".to_string(), |rate| format!("{rate} fps"));
                 choice(
                     (rate_id(rate), rate_button_id(rate)),
                     label,
@@ -616,7 +649,7 @@ impl EditorView {
                 )
             });
         let bytes = sizes(cx);
-        let sizes = std::iter::once((None, "No compression".to_string(), None)).chain(
+        let sizes = std::iter::once((None, "Best quality".to_string(), None)).chain(
             (0..SIZES.len()).map(|place| {
                 (
                     Some(place),
@@ -639,7 +672,7 @@ impl EditorView {
             "About {}{}",
             options::size_text(recipe.estimate),
             if recipe.work == Work::Copy {
-                ", copied without re-encoding"
+                ", no quality lost"
             } else {
                 ""
             }
@@ -660,37 +693,69 @@ impl EditorView {
         };
         let last = recipe.fits_the_last.filter(|_| !gif);
 
-        v_flex()
-            .gap_3()
-            .child(Label::new("Export"))
+        let choices = |all: Vec<gpui_kit::AnyElement>| {
+            ui::segments(cx)
+                .flex_wrap()
+                .children(all)
+                .into_any_element()
+        };
+        let more = choosing.more.then(|| {
+            v_flex()
+                .gap_4()
+                .child(field("Resolution", choices(heights.collect())))
+                .child(field("Frame rate", choices(rates.collect())))
+                .child(field("Video format", choices(formats.collect())))
+        });
+        let folder = h_flex()
+            .gap_2()
             .child(
-                row("Name").child(
-                    div()
-                        .flex_1()
-                        .child(Input::new(&choosing.name).id(NAME).disabled(replace)),
-                ),
+                Label::new(options.folder.to_string_lossy().into_owned())
+                    .id(FOLDER)
+                    .text_sm()
+                    .text_color(muted)
+                    .flex_1()
+                    .min_w_0()
+                    .truncate(),
             )
             .child(
-                row("Folder")
+                Button::new(CHOOSE_FOLDER)
+                    .label("Change")
+                    .disabled(replace)
+                    .on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx))),
+            );
+
+        v_flex()
+            .id("editor-export-choices")
+            .min_h_0()
+            .overflow_y_scroll()
+            .gap_4()
+            .child(
+                h_flex()
+                    .justify_between()
+                    .child(Label::new("Export").text_lg().font_semibold())
                     .child(
-                        Label::new(options.folder.to_string_lossy().into_owned())
-                            .id(FOLDER)
+                        Label::new(estimate)
+                            .id(ESTIMATE)
                             .text_sm()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate(),
-                    )
-                    .child(
-                        Button::new(CHOOSE_FOLDER)
-                            .label("Choose")
-                            .disabled(replace)
-                            .on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx))),
+                            .text_color(muted),
                     ),
             )
-            .child(row("Format").children(formats))
-            .child(row("Resolution").child(h_flex().gap_2().flex_wrap().children(heights)))
-            .child(row("Frame rate").child(h_flex().gap_2().flex_wrap().children(rates)))
-            .child(row("Size").child(h_flex().gap_2().flex_wrap().children(sizes)))
+            .child(field(
+                "Name",
+                Input::new(&choosing.name)
+                    .id(NAME)
+                    .disabled(replace)
+                    .into_any_element(),
+            ))
+            .child(field("Save in", folder.into_any_element()))
+            .child(field("Save as", choices(kinds.into())))
+            .child(field("Largest file size", choices(sizes.collect())))
+            .children(note.map(|note| {
+                Label::new(note)
+                    .id(NOTE)
+                    .text_sm()
+                    .text_color(theme.warning)
+            }))
             .child(
                 Checkbox::new(REPLACE)
                     .label("Replace the original (it goes to the Recycle Bin)")
@@ -701,12 +766,16 @@ impl EditorView {
                     })),
             )
             .child(
-                Label::new(estimate)
-                    .id(ESTIMATE)
-                    .text_sm()
-                    .text_color(muted),
+                h_flex().child(ui::advanced(MORE, choosing.more, cx).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        if let Some(choosing) = this.choosing() {
+                            choosing.more = !choosing.more;
+                        }
+                        cx.notify();
+                    },
+                ))),
             )
-            .children(note.map(|note| Label::new(note).id(NOTE).text_sm().text_color(muted)))
+            .children(more)
             .child(
                 h_flex()
                     .gap_2()

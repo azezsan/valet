@@ -95,6 +95,10 @@ pub struct Check {
     /// Names the check whatever state it is in.
     pub id: &'static str,
     pub ready: bool,
+    /// Not ready, and the user has to do something before the app records
+    /// as it should. A check can be not ready without that: the recorder
+    /// is still starting, or a game the user may not play is not there.
+    pub needs_you: bool,
     /// What the check found.
     pub title: String,
     /// What to do about it. `None` when the check is ready.
@@ -108,6 +112,7 @@ impl Check {
         Self {
             id,
             ready: true,
+            needs_you: false,
             title,
             help: None,
             steps: Vec::new(),
@@ -118,9 +123,18 @@ impl Check {
         Self {
             id,
             ready: false,
+            needs_you: true,
             title,
             help: Some(help),
             steps: Vec::new(),
+        }
+    }
+
+    /// Not ready, with nothing for the user to do.
+    fn waiting(id: &'static str, title: String, help: String) -> Self {
+        Self {
+            needs_you: false,
+            ..Self::missing(id, title, help)
         }
     }
 }
@@ -182,27 +196,25 @@ fn explain_recorder(readiness: &Readiness) -> Check {
     let id = RECORDER_CHECK;
     match readiness {
         Readiness::Ready => Check::ready(id, "The recorder is ready".into()),
-        Readiness::Starting => Check::missing(
+        Readiness::Starting => Check::waiting(
             id,
             "The recorder is starting".into(),
             "This takes a few seconds.".into(),
         ),
         Readiness::NoEncoder => Check::missing(
             id,
-            "The recorder found no video encoder".into(),
-            "Update your graphics card's driver, then restart the app.".into(),
+            "Your graphics card cannot record yet".into(),
+            "Update your graphics card's driver, then restart Valet.".into(),
         ),
         Readiness::StandIn => Check::missing(
             id,
             "The recorder cannot record on this system".into(),
-            "This is the stand-in recorder, which records nothing. Recording needs Windows.".into(),
+            "Recording needs Windows.".into(),
         ),
         Readiness::Failed(why) => Check::missing(
             id,
             "The recorder is not running".into(),
-            format!(
-                "{why} The app keeps trying to start it. If this stays, install the app again."
-            ),
+            format!("{why} Valet keeps trying to start it. If this stays, install Valet again."),
         ),
     }
 }
@@ -212,13 +224,13 @@ fn explain_console_log(state: ConsoleLogState, game: &GameIdentity) -> Check {
     let name = &game.name;
     let option = CONSOLE_LOG.launch_option;
     match state {
-        ConsoleLogState::Ready => Check::ready(id, format!("{name} writes its console log")),
-        ConsoleLogState::GameNotFound => Check::missing(
+        ConsoleLogState::Ready => Check::ready(id, format!("{name} matches are recognised")),
+        ConsoleLogState::GameNotFound => Check::waiting(
             id,
             format!("{name} was not found in Steam"),
             format!(
-                "Install {name} through Steam. If it is installed already, set the console \
-                 log's location in Settings."
+                "Only needed to record each {name} match by itself. If you have it outside \
+                 Steam, choose its console log in the General settings."
             ),
         ),
         ConsoleLogState::OptionMissing => Check {
@@ -233,8 +245,8 @@ fn explain_console_log(state: ConsoleLogState, game: &GameIdentity) -> Check {
             ],
             ..Check::missing(
                 id,
-                format!("{name} is not writing its console log"),
-                format!("Add the {option} launch option in Steam:"),
+                format!("{name} needs one setting in Steam"),
+                format!("Valet then knows when a {name} match starts and ends:"),
             )
         },
     }
@@ -249,28 +261,24 @@ fn explain_folder(state: FolderState, settings: &Settings, videos: Option<&Path>
     match state {
         FolderState::Ready => {
             let folder = settings.recordings_folder.as_deref().unwrap_or_default();
-            Check::ready(
-                id,
-                format!("Recordings go in {folder}, in a folder for each game"),
-            )
+            Check::ready(id, format!("Recordings go in {folder}"))
         }
         FolderState::NotSet => Check::missing(
             id,
-            "No recordings folder is set".into(),
+            "Choose where recordings go".into(),
             format!(
-                "Choose a recordings folder in Settings. Nothing is recorded until one is \
-                 set. Each game gets a folder of its own inside it. A good place is \
-                 {suggestion}."
+                "Nothing is recorded until you choose a folder in the Storage settings. A \
+                 good place is {suggestion}."
             ),
         ),
         FolderState::Missing => {
             let folder = settings.recordings_folder.as_deref().unwrap_or_default();
             Check::missing(
                 id,
-                "The recordings folder does not exist".into(),
+                "The recordings folder is gone".into(),
                 format!(
-                    "Create {folder} again, or choose another folder in Settings. Each \
-                     game gets a folder of its own inside it. A good place is {suggestion}."
+                    "Create {folder} again, or choose another folder in the Storage \
+                     settings. A good place is {suggestion}."
                 ),
             )
         }
@@ -469,7 +477,7 @@ mod tests {
         assert!(!option_missing.ready);
         assert_eq!(
             option_missing.help.as_deref(),
-            Some("Add the -condebug launch option in Steam:")
+            Some("Valet then knows when a Deadlock match starts and ends:")
         );
         assert_eq!(
             option_missing.steps,
@@ -485,7 +493,7 @@ mod tests {
         write_launch_options(&steam, "1", "-novid -condebug");
         let ready = console_log(&steam);
         assert!(ready.ready);
-        assert_eq!(ready.title, "Deadlock writes its console log");
+        assert_eq!(ready.title, "Deadlock matches are recognised");
     }
 
     #[test]
@@ -503,27 +511,17 @@ mod tests {
         assert!(ready.ready);
         assert_eq!(
             ready.title,
-            format!(
-                "Recordings go in {}, in a folder for each game",
-                dir.path().display()
-            )
+            format!("Recordings go in {}", dir.path().display())
         );
 
         let not_set = folder(&Settings::default(), Some(&videos));
-        assert!(
-            not_set
-                .help
-                .as_deref()
-                .unwrap()
-                .contains("Each game gets a folder of its own inside it"),
-        );
-        assert_eq!(not_set.title, "No recordings folder is set");
+        assert_eq!(not_set.title, "Choose where recordings go");
         let help = not_set.help.unwrap();
         assert!(help.contains(&suggested), "{help}");
 
         let gone = Path::new("gone").join("Clips");
         let missing = folder(&settings_with_folder(&gone), Some(&videos));
-        assert_eq!(missing.title, "The recordings folder does not exist");
+        assert_eq!(missing.title, "The recordings folder is gone");
         let help = missing.help.unwrap();
         assert!(help.contains(&gone.display().to_string()), "{help}");
         assert!(help.contains(&suggested), "{help}");
@@ -603,13 +601,14 @@ mod tests {
         let starting = recorder_check(Readiness::Starting);
         assert!(!starting.ready);
         assert_eq!(starting.title, "The recorder is starting");
+        assert!(!starting.needs_you, "it gets there by itself");
 
         let no_encoder = recorder_check(Readiness::NoEncoder);
         assert!(!no_encoder.ready);
-        assert_eq!(no_encoder.title, "The recorder found no video encoder");
+        assert_eq!(no_encoder.title, "Your graphics card cannot record yet");
         assert_eq!(
             no_encoder.help.as_deref(),
-            Some("Update your graphics card's driver, then restart the app.")
+            Some("Update your graphics card's driver, then restart Valet.")
         );
 
         let failed = recorder_check(Readiness::Failed(
@@ -620,12 +619,22 @@ mod tests {
         assert_eq!(
             failed.help.as_deref(),
             Some(
-                "The recorder's engine did not start: obs.dll is missing. The app keeps trying \
-                 to start it. If this stays, install the app again."
+                "The recorder's engine did not start: obs.dll is missing. Valet keeps trying \
+                 to start it. If this stays, install Valet again."
             )
         );
 
         assert!(!recorder_check(Readiness::StandIn).ready);
+        assert!(no_encoder.needs_you && failed.needs_you);
+    }
+
+    #[test]
+    fn a_game_that_is_not_installed_asks_nothing_of_the_user() {
+        let not_there = explain_console_log(ConsoleLogState::GameNotFound, &DEADLOCK);
+        let option_missing = explain_console_log(ConsoleLogState::OptionMissing, &DEADLOCK);
+
+        assert!(!not_there.ready && !not_there.needs_you);
+        assert!(!option_missing.ready && option_missing.needs_you);
     }
 
     #[test]

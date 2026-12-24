@@ -31,7 +31,7 @@ use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
-use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyWindowHandle, App, Bounds, ClickEvent, Context, Entity, FocusHandle, Global, KeyDownEvent,
@@ -50,6 +50,7 @@ use recorder_media::Direction;
 
 use crate::pages::instant_replay::Confirmation;
 use crate::player::{Playback, sound};
+use crate::ui;
 
 // Element ids of what the window shows.
 pub const TITLE: &str = "look-back-title";
@@ -528,10 +529,20 @@ impl Render for LookBackView {
         };
 
         let top_bar = h_flex()
+            .flex_shrink_0()
             .gap_3()
-            .p_2()
+            .pl_4()
+            .pr_2()
+            .py_2()
             .items_center()
-            .child(div().flex_1().child(Label::new("Look back").id(TITLE)))
+            .bg(cx.theme().title_bar)
+            .child(
+                Label::new("Look back")
+                    .id(TITLE)
+                    .flex_1()
+                    .text_sm()
+                    .font_semibold(),
+            )
             .child(
                 Button::new(CLOSE)
                     .ghost()
@@ -577,13 +588,7 @@ impl Render for LookBackView {
                         .right_0()
                         .flex()
                         .justify_center()
-                        .child(
-                            div()
-                                .px_2()
-                                .rounded_md()
-                                .bg(gpui_kit::black().opacity(0.7))
-                                .child(Label::new(note).id(NOTE).text_sm()),
-                        )
+                        .child(ui::floating(cx).child(Label::new(note).id(NOTE).text_sm()))
                 });
                 let screen = div()
                     .relative()
@@ -602,6 +607,8 @@ impl Render for LookBackView {
                     false => IS_BEHIND,
                 };
                 let controls = h_flex()
+                    .flex_shrink_0()
+                    .bg(cx.theme().title_bar)
                     .gap_2()
                     .px_3()
                     .py_2()

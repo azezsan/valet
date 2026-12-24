@@ -5,7 +5,7 @@
 //! (`recorder_core::hotkeys`); the keyboard is the core's too
 //! (`recorder_core::platform::Keys`), as the controllers are
 //! (`recorder_core::controller`, `recorder_core::platform::Controllers`). This module only starts the thread and
-//! lets the window talk to it ([`HotkeyListener`]): new keys after a change on the Hotkeys page,
+//! lets the window talk to it ([`HotkeyListener`]): new keys after a change on the Shortcuts page,
 //! and a stop to all hearing while one of that page's boxes has focus.
 
 use std::sync::mpsc::{self, Sender};
@@ -26,7 +26,7 @@ pub struct HotkeyListener(pub Sender<Control>);
 impl Global for HotkeyListener {}
 
 /// Starts the hotkeys thread with the saved keys and controller
-/// combinations. A combination pressed while a box of the Hotkeys page
+/// combinations. A combination pressed while a box of the Shortcuts page
 /// waits reaches the window as [`AppEvent::ControllerButtons`].
 pub fn start(
     hotkeys: Hotkeys,

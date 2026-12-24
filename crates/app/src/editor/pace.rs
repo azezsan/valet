@@ -29,7 +29,8 @@ use recorder_core::edit::pace::{
 pub const SPEED: &str = "editor-speed";
 pub const HOLD: &str = "editor-hold";
 pub const SHEET: &str = "editor-speed-sheet";
-/// What the sheet changes: "The whole video", "1 part", "A hold".
+/// What the sheet changes: "For the whole video", "For the
+/// chosen part", "The frozen picture".
 pub const SHEET_FOR: &str = "editor-speed-for";
 /// The speed the sheet shows: `2×`.
 pub const SPEED_VALUE: &str = "editor-speed-value";
@@ -49,7 +50,7 @@ pub fn preset_id(place: usize) -> ElementId {
     ("editor-speed-preset", place).into()
 }
 
-const HOLD_NOT_HERE: &str = "A hold cannot be added here.";
+const HOLD_NOT_HERE: &str = "The picture can't be frozen here.";
 
 /// What the editor keeps about speed, reverse and hold for the video that
 /// is open.
@@ -146,7 +147,7 @@ pub fn speed_text(speed: f64) -> String {
 pub(super) fn card_text(part: &Part, length: f64) -> String {
     let mut text = time_text(edit::time(length));
     if part.is_hold() {
-        return text + " · hold";
+        return text + " · frozen";
     }
     if part.speed != NORMAL {
         text += &format!(" · {}", speed_text(part.speed));
@@ -316,19 +317,20 @@ impl EditorView {
         }
     }
 
-    /// The Speed and Hold tiles.
+    /// The Speed tile, and Freeze, which adds a hold and stands over the
+    /// parts with the other cuts.
     pub(super) fn pace_tiles(&self, open: &Open, cx: &Context<Self>) -> [Button; 2] {
         let editable = open.error.is_none();
         let ask = |request: Request| cx.listener(move |this, _, _, cx| this.ask(request, cx));
         [
-            Button::new(SPEED)
-                .icon(IconName::Gauge)
-                .label("Speed")
+            look::tile(SPEED, IconName::Gauge, "Speed", open.pacing.sheet)
                 .disabled(!editable)
                 .on_click(ask(Request::SpeedSheet)),
             Button::new(HOLD)
-                .icon(IconName::Pause)
-                .label("Hold")
+                .ghost()
+                .icon(IconName::Timer)
+                .label("Freeze")
+                .tooltip("Hold this picture for a moment")
                 .disabled(!editable)
                 .on_click(ask(Request::Hold)),
         ]
@@ -344,35 +346,17 @@ impl EditorView {
         let hold = open.chosen_hold();
         let playing: Vec<&Part> = open.paced().filter(|part| !part.is_hold()).collect();
         let whom = match (hold.is_some(), open.chosen.len()) {
-            (true, _) => "A hold".to_string(),
-            (_, 0) => "The whole video".to_string(),
-            (_, 1) => "1 part".to_string(),
-            (_, count) => format!("{count} parts"),
+            (true, _) => "The frozen picture".to_string(),
+            (_, 0) => "For the whole video".to_string(),
+            (_, 1) => "For the chosen part".to_string(),
+            (_, count) => format!("For the {count} chosen parts"),
         };
-        let mut sheet = v_flex()
-            .id(SHEET)
-            .test_support()
-            .flex_none()
-            .w(px(280.))
-            .gap_3()
-            .p_3()
-            .rounded_md()
-            .border_1()
-            .border_color(theme.border)
-            // A click in the sheet is not a click on the picture.
-            .on_click(|_, _, cx| cx.stop_propagation())
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(Label::new("Speed").flex_1())
-                    .child(
-                        Label::new(whom)
-                            .id(SHEET_FOR)
-                            .text_sm()
-                            .text_color(theme.muted_foreground),
-                    ),
-            );
+        let title = match hold {
+            Some(_) => "Freeze",
+            None => "Speed",
+        };
+        let mut sheet = look::sheet(SHEET, title, Box::new(ask(Request::SpeedSheet)), cx)
+            .child(look::about(whom, cx).id(SHEET_FOR));
         if let Some((_, part)) = hold {
             sheet = sheet
                 .child(

@@ -49,6 +49,9 @@ pub const HINT: &str = "picture-editor-hint";
 /// The outline of the crop, or of what a drag is drawing.
 pub const OUTLINE: &str = "picture-editor-outline";
 
+/// The rail the tools stand in.
+pub const TOOLS: &str = "picture-editor-tools";
+
 // Crop.
 pub const WHOLE: &str = "picture-editor-whole";
 pub fn shape_id(shape: Shape) -> ElementId {
@@ -498,13 +501,19 @@ impl PictureEditor {
         }
     }
 
-    /// The row of tiles under the picture.
+    /// The rail of tools at the left of the picture.
     pub(super) fn tiles(&self, editable: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
         let chosen = self.open.as_ref().and_then(|open| open.tools.tool);
-        h_flex().gap_2().children(Tool::ALL.map(|tool| {
-            Button::new(tool.id())
-                .label(tool.name())
-                .selected(chosen == Some(tool))
+        look::rail(TOOLS, cx).children(Tool::ALL.map(|tool| {
+            let icon = match tool {
+                Tool::Crop => IconName::Crop,
+                Tool::Text => IconName::Type,
+                Tool::Draw => IconName::Pencil,
+                Tool::Shapes => IconName::Shapes,
+                Tool::Blur => IconName::EyeOff,
+                Tool::Colours => IconName::Palette,
+            };
+            look::tile(tool.id(), icon, tool.name(), chosen == Some(tool))
                 .disabled(!editable)
                 .on_click(cx.listener(move |this, _, _, cx| this.choose_tool(tool, cx)))
         }))
@@ -700,18 +709,17 @@ impl PictureEditor {
             Tool::Text => self.text_panel(open, cx),
             Tool::Draw => self.colours_of_marks(open, cx).into_any_element(),
             Tool::Shapes => v_flex()
-                .gap_2()
-                .child(h_flex().gap_1().children(ShapeMark::ALL.map(|shape| {
-                    Button::new(mark_shape_id(shape))
-                        .small()
-                        .label(shape.name())
-                        .selected(open.tools.mark_shape == shape)
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                .gap_4()
+                .child(ui::segments(cx).children(ShapeMark::ALL.map(|shape| {
+                    let chosen = open.tools.mark_shape == shape;
+                    ui::segment(mark_shape_id(shape), shape.name(), chosen).on_click(cx.listener(
+                        move |this, _, _, cx| {
                             if let Some(open) = &mut this.open {
                                 open.tools.mark_shape = shape;
                             }
                             cx.notify();
-                        }))
+                        },
+                    ))
                 })))
                 .child(self.colours_of_marks(open, cx))
                 .into_any_element(),
@@ -745,23 +753,10 @@ impl PictureEditor {
             }
             Tool::Colours => self.colours_panel(open, cx),
         };
-        let hint = tool
-            .hint()
-            .map(|hint| Label::new(hint).id(HINT).text_sm().text_color(muted));
+        let hint = tool.hint().map(|hint| look::about(hint, cx).id(HINT));
+        let close = cx.listener(move |this, _: &ClickEvent, _, cx| this.choose_tool(tool, cx));
         Some(
-            v_flex()
-                .id(PANEL)
-                .test_support()
-                .w(px(320.))
-                .flex_none()
-                .min_h_0()
-                .overflow_y_scroll()
-                .gap_3()
-                .p_3()
-                .rounded_md()
-                .border_1()
-                .border_color(theme.border)
-                .child(Label::new(tool.name()))
+            look::sheet(PANEL, tool.name(), Box::new(close), cx)
                 .children(hint)
                 .child(what)
                 .into_any_element(),
@@ -770,26 +765,27 @@ impl PictureEditor {
 
     fn crop_panel(&self, open: &Open, cx: &Context<Self>) -> AnyElement {
         let shapes = Shape::ALL.map(|shape| {
-            Button::new(shape_id(shape))
-                .small()
-                .label(shape.name())
-                .selected(open.tools.crop_shape == shape)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(open) = &mut this.open {
-                        open.tools.crop_shape = shape;
-                    }
-                    // A shape crops to the largest area of it at once; a
-                    // free crop is drawn.
-                    if shape != Shape::Free {
-                        this.change(|history| history.change(|edit| _ = edit.crop_to(shape)), cx);
-                    }
-                    cx.notify();
-                }))
+            ui::segment(
+                shape_id(shape),
+                shape.name(),
+                open.tools.crop_shape == shape,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(open) = &mut this.open {
+                    open.tools.crop_shape = shape;
+                }
+                // A shape crops to the largest area of it at once; a
+                // free crop is drawn.
+                if shape != Shape::Free {
+                    this.change(|history| history.change(|edit| _ = edit.crop_to(shape)), cx);
+                }
+                cx.notify();
+            }))
         });
         let (width, height) = open.history.edit().size();
         v_flex()
             .gap_2()
-            .child(h_flex().gap_1().children(shapes))
+            .child(ui::segments(cx).children(shapes))
             .child(
                 Label::new(format!("{width}×{height}"))
                     .text_sm()
@@ -881,7 +877,7 @@ impl PictureEditor {
                 }))
         });
         let add = Button::new(ADD_TEXT)
-            .small()
+            .icon(IconName::Plus)
             .label("Add text")
             .on_click(cx.listener(|this, _, _, cx| {
                 let mut added = None;
@@ -991,9 +987,9 @@ impl PictureEditor {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let colours = open.history.edit().colours;
-        let look = |look: Option<Look>| {
+        let pick = |look: Option<Look>| {
             let chosen = colours.look.map(|chosen| chosen.look) == look;
-            let name = look.map_or("No look", Look::name);
+            let name = look.map_or("None", Look::name);
             div()
                 .id(look_id(look))
                 .role(Role::Button)
@@ -1028,8 +1024,8 @@ impl PictureEditor {
         let looks = h_flex()
             .flex_wrap()
             .gap_1()
-            .child(look(None))
-            .children(LOOKS.map(|l| look(Some(l))));
+            .child(pick(None))
+            .children(LOOKS.map(|look| pick(Some(look))));
         let row =
             |name: &'static str, bar: &Entity<SliderState>, id: ElementId, value: f64, off| {
                 h_flex()

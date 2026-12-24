@@ -31,7 +31,7 @@ pub struct SettingsStore {
     pub disk_total: fn(&Path) -> Option<u64>,
     /// Held by Windows, not by the settings file.
     pub start_with_windows: Rc<dyn StartWithWindows>,
-    /// The main screen, for what the Quality page offers. `None` when it
+    /// The main screen, for what the Recording page offers. `None` when it
     /// cannot be read.
     pub screen: fn() -> Option<Screen>,
 }
@@ -61,7 +61,7 @@ impl SettingsStore {
     }
 
     /// Saves changed hotkeys, leaving every other setting as it is saved.
-    /// The Hotkeys page checks a key before it gets here.
+    /// The Shortcuts page checks a key before it gets here.
     pub fn save_hotkeys(
         &mut self,
         hotkeys: Hotkeys,
@@ -150,7 +150,7 @@ impl SettingsStore {
 // Controller buttons (#87).
 impl SettingsStore {
     /// Saves changed controller combinations, leaving every other setting
-    /// as it is saved. The Hotkeys page checks one before it gets here.
+    /// as it is saved. The Shortcuts page checks one before it gets here.
     pub fn save_controller_buttons(
         &mut self,
         controller_buttons: recorder_core::controller::Combinations,

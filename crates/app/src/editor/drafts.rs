@@ -185,13 +185,13 @@ impl EditorView {
         let (title, text, yes, no) = match question {
             Question::Continue(_) => (
                 "Continue your last edit?",
-                "This video has a draft: the edit you left it with.",
+                "You started editing this video before, and your changes were kept.",
                 (CONTINUE, "Continue", Answer::Continue),
                 (START_OVER, "Start over", Answer::StartOver),
             ),
             Question::Leave => (
                 "Leave without exporting?",
-                "Your edit is kept as a draft and offered when you edit this video again.",
+                "Your changes are kept, and offered when you edit this video again.",
                 (KEEP_EDITING, "Keep editing", Answer::KeepEditing),
                 (LEAVE, "Leave", Answer::Leave),
             ),
@@ -201,42 +201,27 @@ impl EditorView {
                 .label(label)
                 .on_click(cx.listener(move |this, _, _, cx| this.answer(answer, cx)))
         };
-        let theme = cx.theme();
-        Some(
-            div()
-                .id(QUESTION)
-                .test_support()
-                .absolute()
-                .inset_0()
-                // Nothing under the question is clicked.
-                .occlude()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(gpui_kit::black().opacity(0.6))
-                .child(
-                    v_flex()
-                        .gap_3()
-                        .p_4()
-                        .max_w(px(420.))
-                        .rounded_md()
-                        .border_1()
-                        .border_color(theme.border)
-                        .bg(theme.background)
-                        .child(Label::new(title).id(QUESTION_TITLE))
-                        .child(
-                            Label::new(text)
-                                .text_sm()
-                                .text_color(theme.muted_foreground),
-                        )
-                        .child(
-                            h_flex()
-                                .gap_2()
-                                .justify_end()
-                                .child(button(no).ghost())
-                                .child(button(yes).primary()),
-                        ),
-                ),
-        )
+        let what = v_flex()
+            .gap_2()
+            .child(
+                Label::new(title)
+                    .id(QUESTION_TITLE)
+                    .text_lg()
+                    .font_semibold(),
+            )
+            .child(
+                Label::new(text)
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground),
+            )
+            .child(
+                h_flex()
+                    .pt_4()
+                    .gap_2()
+                    .justify_end()
+                    .child(button(no).ghost())
+                    .child(button(yes).primary()),
+            );
+        Some(ui::dialog(QUESTION, 420., what, cx).test_support())
     }
 }

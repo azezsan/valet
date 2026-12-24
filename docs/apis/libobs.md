@@ -206,7 +206,7 @@ What the app watches to tell that a game makes recording fall behind (`recorder_
 4. **During a recording**: the recording has no dropped second around the press, and the click is not in any of its sound tracks.
 5. **With a chosen app in front**: the PNG is that window's content at the window's size.
 6. **The colours** match what the screen showed: not washed out and not too dark, which would mean the sRGB handling differs from OBS Studio's.
-7. **The tray's "Take a screenshot"** and the Status page's button do the same as the key.
+7. **The tray's "Take a screenshot"** and the recorder card's button do the same as the key.
 
 ## HDR recordings
 
@@ -227,8 +227,8 @@ On a PC with an HDR screen, HEVC or AV1 chosen and HDR on:
 
 1. **Windows HDR on**: the activity says `recording at W×H, N frames a second, in HDR10`, `HDR10: normal white at N nits`, and `the recording is HDR10`. The file is ten-bit HEVC or AV1 and a player on the HDR screen shows it as bright as the game was (`ffprobe` says `yuv420p10le`, `bt2020nc`, `smpte2084`).
 2. **The normal-white number** is the "SDR content brightness" slider's: at its lowest 80, at its highest 480. The desktop in an HDR recording is as bright as on the screen, not dimmer or blown out.
-3. **Windows HDR off** (same settings): the recording is a normal eight-bit one and the Status page says the screen is not in Windows HDR. This proves `main_screen_hdr` reads the real screen.
-4. **H.264 chosen**: the recording is normal and the Status page and the Quality page say H.264 cannot hold HDR.
+3. **Windows HDR off** (same settings): the recording is a normal eight-bit one and the banner at the top of the window says the screen is not in Windows HDR. This proves `main_screen_hdr` reads the real screen.
+4. **H.264 chosen**: the recording is normal and the banner at the top of the window and the Recording page say H.264 cannot hold HDR.
 5. **A normal recording after an HDR one**, and the other way round, with the app left running: each file is what was asked for. This is `reset_video` changing the format with encoders already made.
 6. **An HDR game through the game capture** (not the screen): its colours and brightness match the game. Washed out means `rgb10a2_space` is wrong for that game.
 7. **A black-picture check still works in HDR**: nothing in the activity says `frames cannot be looked at`.

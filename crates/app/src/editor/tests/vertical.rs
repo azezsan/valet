@@ -48,7 +48,7 @@ fn the_tile_offers_original_crop_with_a_position_and_blurred_background(cx: &mut
     let mut f = Fixture::new();
     let video = f.put_video("Deadlock/a.mp4", 2);
     f.edit(&video, cx);
-    assert_eq!(label(TILE, cx), "9:16");
+    assert_eq!(label(TILE, cx), "Vertical");
     assert!(!is_shown(SHEET, cx));
 
     click(TILE, cx);
@@ -106,7 +106,8 @@ fn the_preview_stands_upright_once_the_edit_is_vertical(cx: &mut TestAppContext)
     click(BLURRED, cx);
 
     until("showed a 9:16 frame", cx, |cx| {
-        preview_size(cx).is_some_and(|(w, h)| w * 16 == h * 9)
+        // Whole pixels are not quite 9:16 at every size.
+        preview_size(cx).is_some_and(|(w, h)| (w * 16).abs_diff(h * 9) <= 16)
     });
 
     click(ORIGINAL, cx);

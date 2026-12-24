@@ -54,7 +54,7 @@ pub fn install(
     let menu = Menu::with_items(&[
         &MenuItem::with_id(OPEN, "Open", true, None),
         &PredefinedMenuItem::separator(),
-        // The same words as the Hotkeys page: one item starts and stops,
+        // The same words as the Shortcuts page: one item starts and stops,
         // so the menu need not follow what is recording.
         &MenuItem::with_id(RECORD, Action::Record.name(), true, None),
         &MenuItem::with_id(PAUSE_RECORDING, Action::PauseRecording.name(), true, None),

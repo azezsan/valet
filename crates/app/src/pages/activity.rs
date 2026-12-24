@@ -1,12 +1,12 @@
-//! The activity page: what the recorder did, newest first and live, and
-//! the button that saves a report to the Desktop.
+//! The activity: what the recorder did, newest first and live, and the
+//! button that saves a report to the Desktop. Both are parts of the help
+//! page.
 
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::label::Label;
-use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, Subscription, Window};
@@ -15,8 +15,8 @@ use jiff::tz::TimeZone;
 use recorder_core::activity::{Entry, Level, Recent};
 use recorder_core::report::ReportSource;
 
-/// The name on the page's tab.
-pub const PAGE: &str = "Activity";
+use crate::ui::{Section, Setting};
+
 /// The element id of the list of entries. An entry's message is the
 /// element at its place in the list, counted from the newest at 0.
 pub const ENTRIES: &str = "activity-entries";
@@ -118,31 +118,34 @@ impl ActivityPage {
 
     fn entry(&self, index: usize, entry: &Entry, cx: &App) -> impl IntoElement + use<> {
         let theme = cx.theme();
-        let (level, colour) = match entry.level {
-            Level::Info => ("Info", theme.muted_foreground),
-            Level::Warning => ("Warning", theme.warning),
-            Level::Error => ("Error", theme.danger),
+        let level = match entry.level {
+            Level::Info => None,
+            Level::Warning => Some(("Warning", theme.warning)),
+            Level::Error => Some(("Error", theme.danger)),
         };
         h_flex()
             .items_start()
-            .gap_2()
+            .gap_3()
             .child(
                 Label::new(time_of_day(entry.time))
                     .id(("activity-time", index))
+                    .flex_shrink_0()
                     .text_sm()
                     .text_color(theme.muted_foreground),
             )
-            .child(
+            .children(level.map(|(level, colour)| {
                 Label::new(level)
                     .id(("activity-level", index))
+                    .flex_shrink_0()
                     .text_sm()
-                    .text_color(colour),
-            )
+                    .text_color(colour)
+            }))
             .child(
                 Label::new(entry.message.clone())
                     .id(index)
                     .text_sm()
-                    .flex_1(),
+                    .flex_1()
+                    .min_w_0(),
             )
     }
 }
@@ -167,8 +170,7 @@ impl Render for ActivityPage {
         let outcome = self.report.read(cx).outcome.clone();
         let (outcome_text, failed) = match &outcome {
             Outcome::NotSaved => (
-                "A report holds the activity and your settings, with the paths to your \
-                 files removed. Send it when you ask for help."
+                "It holds the activity and your settings, without the paths to your files."
                     .to_string(),
                 false,
             ),
@@ -182,52 +184,41 @@ impl Render for ActivityPage {
             cx.theme().muted_foreground
         };
         let report = self.report.clone();
+        let ask = Section::new("Something not right?").row(
+            Setting::new("Save a report to send along when you ask for help")
+                .control(
+                    Button::new(SAVE_REPORT)
+                        .label("Save a report")
+                        .loading(outcome == Outcome::Saving)
+                        .on_click(move |_, _, cx| Report::save(&report, cx)),
+                )
+                .under(
+                    Label::new(outcome_text)
+                        .id(REPORT_OUTCOME)
+                        .text_sm()
+                        .text_color(outcome_colour),
+                ),
+        );
 
         let activity = self.activity.read(cx);
-        let entries = v_flex().id(ENTRIES).gap_1().children(
+        let nothing_yet = activity.entries().len() == 0;
+        let entries = v_flex().id(ENTRIES).gap_2().children(
             activity
                 .entries()
                 .rev()
                 .enumerate()
                 .map(|(index, entry)| self.entry(index, entry, cx)),
         );
-        let nothing_yet = (activity.entries().len() == 0).then(|| {
+        let lately = Section::new("What Valet did").row(if nothing_yet {
             Label::new("Nothing has happened yet.")
                 .id(NO_ACTIVITY)
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
+                .into_any_element()
+        } else {
+            entries.into_any_element()
         });
-
-        v_flex()
-            .size_full()
-            .gap_4()
-            .p_6()
-            .child(
-                v_flex()
-                    .gap_2()
-                    .items_start()
-                    .child(
-                        Button::new(SAVE_REPORT)
-                            .label("Save a report")
-                            .primary()
-                            .loading(outcome == Outcome::Saving)
-                            .on_click(move |_, _, cx| Report::save(&report, cx)),
-                    )
-                    .child(
-                        Label::new(outcome_text)
-                            .id(REPORT_OUTCOME)
-                            .text_sm()
-                            .text_color(outcome_colour),
-                    ),
-            )
-            .children(nothing_yet)
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scrollbar()
-                    .child(entries),
-            )
+        v_flex().gap_7().child(ask).child(lately)
     }
 }
 

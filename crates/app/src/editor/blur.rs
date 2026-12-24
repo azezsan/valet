@@ -20,7 +20,7 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme, Disableable};
 use gpui_kit::prelude::*;
@@ -34,7 +34,8 @@ use recorder_core::edit::{self, Area, Edit};
 use recorder_core::share::time_text;
 
 use super::zoom::{picture_in, share_in};
-use super::{EditorView, Open};
+use super::{EditorView, Open, look};
+use crate::ui;
 
 /// The Blur tile.
 pub const TILE: &str = "editor-blur";
@@ -428,26 +429,16 @@ impl EditorView {
     /// The Blur tile.
     pub(super) fn blur_tile(&self, open: &Open, cx: &Context<Self>) -> Button {
         let full = open.history.edit().blurs.len() >= MOST_BLURS;
-        let tile = Button::new(TILE)
-            .icon(IconName::EyeOff)
-            .label("Blur")
+        look::tile(TILE, IconName::EyeOff, "Blur", open.blur.drawing)
             .disabled(open.error.is_some() || (full && !open.blur.drawing))
-            .on_click(cx.listener(|this, _, _, cx| this.ask(Request::DrawBlur, cx)));
-        if open.blur.drawing {
-            tile.primary()
-        } else {
-            tile
-        }
+            .on_click(cx.listener(|this, _, _, cx| this.ask(Request::DrawBlur, cx)))
     }
 
     /// What to do, while a box can be drawn.
     pub(super) fn blur_hint(&self, open: &Open, cx: &Context<Self>) -> Option<impl IntoElement> {
-        open.blur.drawing.then(|| {
-            Label::new(HINT_TEXT)
-                .id(HINT)
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-        })
+        open.blur
+            .drawing
+            .then(|| ui::floating(cx).child(Label::new(HINT_TEXT).id(HINT).text_sm()))
     }
 
     /// The chips of the edit's blurs, in rows under the parts, each as

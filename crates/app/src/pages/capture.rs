@@ -1,9 +1,9 @@
-//! The capture page: what a recording is a picture of. Either the full
+//! A part of the Recording page: what a recording is a picture of. Either the full
 //! screen, which is the game in front or the main screen, or up to five
 //! chosen apps, picked from those that are open.
 //!
 //! A change is saved the moment it is made, with `SettingsStore::change`,
-//! so the recorder takes it up at once. The page also shows the capture
+//! so the recorder takes it up at once. It also shows the capture
 //! notice: why the screen is recorded when apps were chosen.
 //!
 //! The apps that are open come from an [`OpenApps`] global, which `main`
@@ -11,20 +11,22 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::button::Button;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::radio::{Radio, RadioGroup};
-use gpui_kit::component::{ActiveTheme, Disableable, StyledExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Entity, Global, SharedString, Subscription, Window, div};
+use gpui_kit::{
+    App, Context, Div, ElementId, Entity, Global, SharedString, Subscription, Window, div,
+};
 use recorder_core::platform::{self, OpenWindow};
 use recorder_core::recorder_process::protocol::MOST_APPS;
 use recorder_core::settings::{CaptureMode, Settings};
+use recorder_core::sound::app_name;
 
 use crate::settings::SettingsStore;
-
-/// Shown on the page's tab.
-pub const PAGE: &str = "Capture";
+use crate::ui::{self, Banner, Section, Setting, Tone};
 
 // Element ids. A row's button and label have the row's place as well.
 pub const FULL_SCREEN: &str = "capture-full-screen";
@@ -41,7 +43,7 @@ pub const NOTICE: &str = "capture-notice";
 /// The element id of the line that says a change could not be saved.
 pub const MESSAGE: &str = "capture-message";
 
-pub const NO_APP_CHOSEN: &str = "No app is chosen, so the full screen is recorded.";
+pub const NO_APP_CHOSEN: &str = "None yet, so the whole screen is recorded.";
 pub const ALL_CHOSEN: &str = "Five apps are chosen. Remove one to add another.";
 pub const NO_APP_OPEN: &str = "No other app is open.";
 
@@ -69,16 +71,24 @@ pub fn install(cx: &mut App) {
     cx.set_global(OpenApps::new(platform::open_windows));
 }
 
+/// The windows that are open now, front one first.
+pub(super) fn open_windows(cx: &App) -> Vec<OpenWindow> {
+    match cx.try_global::<OpenApps>() {
+        Some(open) => (open.0)(),
+        None => Vec::new(),
+    }
+}
+
 /// An app that is open and can be chosen.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct OpenApp {
-    exe: String,
+pub(super) struct OpenApp {
+    pub exe: String,
     /// The title of its window nearest the front.
-    title: String,
+    pub title: String,
 }
 
 /// The apps among `windows` that are not chosen yet, each once.
-fn open_apps(windows: &[OpenWindow], chosen: &[String]) -> Vec<OpenApp> {
+pub(super) fn open_apps(windows: &[OpenWindow], chosen: &[String]) -> Vec<OpenApp> {
     let mut apps: Vec<OpenApp> = Vec::new();
     for window in windows {
         let known = |exe: &String| exe.eq_ignore_ascii_case(&window.exe);
@@ -119,10 +129,7 @@ impl CapturePage {
 
     /// Lists the open windows afresh.
     fn look(&mut self, cx: &mut Context<Self>) {
-        self.windows = match cx.try_global::<OpenApps>() {
-            Some(open) => (open.0)(),
-            None => Vec::new(),
-        };
+        self.windows = open_windows(cx);
         cx.notify();
     }
 
@@ -152,11 +159,6 @@ impl CapturePage {
     }
 }
 
-/// A title above a group of controls.
-fn title(text: impl Into<SharedString>) -> impl IntoElement {
-    div().text_sm().font_medium().child(text.into())
-}
-
 impl Render for CapturePage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let saved = &self.store.read(cx).saved;
@@ -169,29 +171,25 @@ impl Render for CapturePage {
             .and_then(|notice| notice.0.clone())
             .filter(|_| apps_mode);
         let muted = cx.theme().muted_foreground;
+        let about = |text: &'static str| div().text_sm().text_color(muted).child(text);
 
-        let mode = v_flex()
+        let mode = RadioGroup::vertical("capture-mode")
             .gap_3()
-            .child(title("What is recorded"))
+            .selected_index(Some(usize::from(apps_mode)))
             .child(
-                RadioGroup::vertical("capture-mode")
-                    .selected_index(Some(usize::from(apps_mode)))
-                    .child(Radio::new(FULL_SCREEN).label("Full screen"))
-                    .child(Radio::new(APPS).label("Apps"))
-                    .on_change(cx.listener(|page, mode: &usize, _, cx| {
-                        let mode = match mode {
-                            0 => CaptureMode::FullScreen,
-                            _ => CaptureMode::Apps,
-                        };
-                        page.set_mode(mode, cx);
-                    })),
+                Radio::new(FULL_SCREEN)
+                    .label("The game you are playing")
+                    .child(about("Or your whole main screen when no game is in front.")),
             )
-            .child(div().text_sm().text_color(muted).child(match apps_mode {
-                false => "The game in front, or the whole main screen.",
-                true => {
-                    "The chosen app in front, or else the last one recorded. \
-                     For a windowed program that is not a game."
-                }
+            .child(Radio::new(APPS).label("Only apps I choose").child(about(
+                "For a program that is not a game, or to keep the rest private.",
+            )))
+            .on_change(cx.listener(|page, mode: &usize, _, cx| {
+                let mode = match mode {
+                    0 => CaptureMode::FullScreen,
+                    _ => CaptureMode::Apps,
+                };
+                page.set_mode(mode, cx);
             }));
 
         let chosen_hint = match (chosen.is_empty(), full) {
@@ -199,91 +197,98 @@ impl Render for CapturePage {
             (false, true) => Some(ALL_CHOSEN),
             (false, false) => None,
         };
-        let chosen_apps = v_flex()
-            .gap_2()
-            .child(title(format!(
-                "Chosen apps ({} of {MOST_APPS})",
-                chosen.len()
-            )))
-            .children(chosen.into_iter().enumerate().map(|(place, exe)| {
-                h_flex()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .child(Label::new(exe.clone()).id((CHOSEN_APP, place)).text_sm()),
-                    )
-                    .child(
-                        Button::new((REMOVE_APP, place))
-                            .label("Remove")
-                            .outline()
-                            .on_click(cx.listener(move |page, _, _, cx| page.remove(&exe, cx))),
-                    )
-            }))
-            .children(
-                chosen_hint
-                    .map(|hint| Label::new(hint).id(CHOSEN_HINT).text_sm().text_color(muted)),
-            );
+        let chosen_apps = chosen.into_iter().enumerate().map(|(place, exe)| {
+            app_row(app_name(&exe), (CHOSEN_APP, place), None, cx).child(
+                Button::new((REMOVE_APP, place))
+                    .label("Remove")
+                    .small()
+                    .ghost()
+                    .on_click(cx.listener(move |page, _, _, cx| page.remove(&exe, cx))),
+            )
+        });
+        let chosen_section = Section::new("Chosen apps").rows(chosen_apps).rows(
+            chosen_hint.map(|hint| Label::new(hint).id(CHOSEN_HINT).text_sm().text_color(muted)),
+        );
 
-        let open_apps = v_flex()
-            .gap_2()
+        let nothing_open = open.is_empty().then(|| about(NO_APP_OPEN));
+        let open_rows = open.into_iter().enumerate().map(|(place, app)| {
+            let exe = app.exe.clone();
+            app_row(app_name(&app.exe), (OPEN_APP, place), Some(app.title), cx).child(
+                Button::new((ADD_APP, place))
+                    .label("Add")
+                    .small()
+                    .disabled(full)
+                    .on_click(cx.listener(move |page, _, _, cx| page.add(exe.clone(), cx))),
+            )
+        });
+        let refresh = Setting::new("Do not see the app?")
+            .help("Open it, then look again.")
+            .control(
+                Button::new(REFRESH)
+                    .label("Look again")
+                    .icon(IconName::RefreshCw)
+                    .small()
+                    .ghost()
+                    .on_click(cx.listener(|page, _, _, cx| page.look(cx))),
+            );
+        let open_section = Section::new("Apps open now")
+            .rows(open_rows)
+            .rows(nothing_open)
+            .row(refresh);
+
+        v_flex()
+            .w_full()
+            .gap_4()
             .child(
-                h_flex().gap_3().child(title("Open apps")).child(
-                    Button::new(REFRESH)
-                        .label("Refresh")
-                        .outline()
-                        .on_click(cx.listener(|page, _, _, cx| page.look(cx))),
+                Section::new("What is recorded").row(mode).rows(
+                    self.message
+                        .clone()
+                        .map(|message| ui::problem(MESSAGE, message, cx)),
                 ),
             )
-            .when(open.is_empty(), |section| {
-                section.child(div().text_sm().text_color(muted).child(NO_APP_OPEN))
-            })
-            .children(open.into_iter().enumerate().map(|(place, app)| {
-                let exe = app.exe.clone();
-                h_flex()
-                    .gap_3()
-                    .child(
-                        div().flex_1().min_w_0().overflow_hidden().child(
-                            Label::new(format!("{} · {}", app.exe, app.title))
-                                .id((OPEN_APP, place))
-                                .text_sm(),
-                        ),
-                    )
-                    .child(
-                        Button::new((ADD_APP, place))
-                            .label("Add")
-                            .outline()
-                            .disabled(full)
-                            .on_click(cx.listener(move |page, _, _, cx| page.add(exe.clone(), cx))),
-                    )
-            }));
-
-        div()
-            .id("capture-fields")
-            .size_full()
-            .overflow_y_scroll()
-            .child(
-                v_flex()
-                    .gap_5()
-                    .p_6()
-                    .child(mode)
-                    .children(notice.map(|notice| {
-                        Label::new(notice)
-                            .id(NOTICE)
-                            .text_sm()
-                            .text_color(cx.theme().danger)
-                    }))
-                    .when(apps_mode, |page| page.child(chosen_apps).child(open_apps))
-                    .children(self.message.clone().map(|message| {
-                        Label::new(message)
-                            .id(MESSAGE)
-                            .text_sm()
-                            .text_color(cx.theme().danger)
-                    })),
+            .children(
+                notice.map(|notice| Banner::new(Tone::Warning, Label::new(notice).id(NOTICE))),
             )
+            .when(apps_mode, |part| {
+                part.child(chosen_section).child(open_section)
+            })
     }
+}
+
+/// A row for an app: its name, and the title of its window after it.
+pub(super) fn app_row(
+    name: String,
+    id: impl Into<ElementId>,
+    title: Option<String>,
+    cx: &App,
+) -> Div {
+    let muted = cx.theme().muted_foreground;
+    h_flex()
+        .w_full()
+        .gap_3()
+        .child(
+            Icon::new(IconName::AppWindow)
+                .size_5()
+                .flex_shrink_0()
+                .text_color(muted),
+        )
+        .child(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_2()
+                .overflow_hidden()
+                .child(Label::new(name).id(id).text_sm().flex_shrink_0())
+                .children(title.map(|title| {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_sm()
+                        .text_color(muted)
+                        .child(title)
+                })),
+        )
 }
 
 #[cfg(test)]
@@ -446,15 +451,8 @@ mod tests {
     fn the_apps_that_are_open_are_offered_each_once(cx: &mut TestAppContext) {
         let f = Fixture::in_apps_mode(&[], cx);
 
-        // The editor has two windows; the one nearer the front names it.
-        assert_eq!(
-            f.rows(OPEN_APP, cx),
-            [
-                "notepad.exe · Notes",
-                "Code.exe · main.rs",
-                "firefox.exe · A page"
-            ]
-        );
+        // The editor has two windows and is there once.
+        assert_eq!(f.rows(OPEN_APP, cx), ["Notepad", "Code", "Firefox"]);
     }
 
     #[gpui_kit::test]
@@ -465,25 +463,22 @@ mod tests {
 
         assert_eq!(f.file().chosen_apps, ["Code.exe"]);
         assert_eq!(f.applied().last().unwrap().apps_to_record(), ["Code.exe"]);
-        assert_eq!(f.rows(CHOSEN_APP, cx), ["Code.exe"]);
+        assert_eq!(f.rows(CHOSEN_APP, cx), ["Code"]);
         // A chosen app is not offered again.
-        assert_eq!(
-            f.rows(OPEN_APP, cx),
-            ["notepad.exe · Notes", "firefox.exe · A page"]
-        );
+        assert_eq!(f.rows(OPEN_APP, cx), ["Notepad", "Firefox"]);
     }
 
     #[gpui_kit::test]
     fn a_chosen_app_is_removed_with_its_button(cx: &mut TestAppContext) {
         let f = Fixture::in_apps_mode(&["notepad.exe", "paint.exe"], cx);
-        assert_eq!(f.rows(CHOSEN_APP, cx), ["notepad.exe", "paint.exe"]);
+        assert_eq!(f.rows(CHOSEN_APP, cx), ["Notepad", "Paint"]);
 
         f.click((REMOVE_APP, 0usize), cx);
 
         assert_eq!(f.file().chosen_apps, ["paint.exe"]);
-        assert_eq!(f.rows(CHOSEN_APP, cx), ["paint.exe"]);
+        assert_eq!(f.rows(CHOSEN_APP, cx), ["Paint"]);
         // It is open, so it is offered again.
-        assert_eq!(f.rows(OPEN_APP, cx)[0], "notepad.exe · Notes");
+        assert_eq!(f.rows(OPEN_APP, cx)[0], "Notepad");
     }
 
     #[gpui_kit::test]
@@ -545,10 +540,7 @@ mod tests {
 
         f.click(REFRESH, cx);
 
-        assert_eq!(
-            f.rows(OPEN_APP, cx),
-            ["notepad.exe · Notes", "mspaint.exe · Untitled"]
-        );
+        assert_eq!(f.rows(OPEN_APP, cx), ["Notepad", "Mspaint"]);
     }
 
     #[gpui_kit::test]

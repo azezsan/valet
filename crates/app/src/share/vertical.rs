@@ -5,10 +5,9 @@
 //! it begins and has its copy drawn by the editor's renderer.
 
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::button::Button;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
-use gpui_kit::component::{ActiveTheme, Selectable, Sizable, h_flex};
+use gpui_kit::component::{ActiveTheme, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, ElementId, Entity, Subscription, div};
 use recorder_core::edit::vertical::Vertical;
@@ -16,6 +15,7 @@ use recorder_core::site_browser::sites::Listed;
 
 use super::ShareView;
 use crate::posting::posting;
+use crate::ui;
 
 /// The row of choices.
 pub const ROW: &str = "share-vertical";
@@ -93,13 +93,14 @@ impl ShareView {
                 .aria_selected(chosen)
                 .test_support()
                 .child(
-                    Button::new(ElementId::Name(format!("{id}-button").into()))
-                        .small()
-                        .label(label)
-                        .selected(chosen)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.choose_vertical(listed, vertical, cx);
-                        })),
+                    ui::segment(
+                        ElementId::Name(format!("{id}-button").into()),
+                        label,
+                        chosen,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.choose_vertical(listed, vertical, cx);
+                    })),
                 )
         };
         let crop = Vertical::Crop { position };
@@ -116,17 +117,20 @@ impl ShareView {
             .flex_wrap()
             .items_center()
             .child(
-                Label::new(format!("Vertical 9:16 for {}", listed.label))
+                Label::new(format!("Vertical for {}", listed.label))
                     .text_xs()
                     .text_color(cx.theme().muted_foreground),
             )
-            .child(choice(ORIGINAL, "Original", None))
-            .child(choice(CROP, "Crop", Some(crop)))
-            .child(choice(
-                BLURRED,
-                "Blurred background",
-                Some(Vertical::Blurred),
-            ))
+            .child(
+                ui::segments(cx)
+                    .child(choice(ORIGINAL, "Original", None))
+                    .child(choice(CROP, "Crop", Some(crop)))
+                    .child(choice(
+                        BLURRED,
+                        "Blurred background",
+                        Some(Vertical::Blurred),
+                    )),
+            )
             .children(slider.map(|slider| slider.w(gpui_kit::px(160.))))
             .into_any_element()
     }

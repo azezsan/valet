@@ -489,8 +489,8 @@ impl EditorView {
 
     /// The Text tile.
     pub(super) fn text_tile(&self, editable: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
-        Button::new(TEXT)
-            .label("Text")
+        let on = self.open.as_ref().is_some_and(Open::text_is_chosen);
+        look::tile(TEXT, IconName::Type, "Text", on)
             .disabled(!editable)
             .on_click(cx.listener(|this, _, _, cx| this.ask(Request::Text, cx)))
     }
@@ -680,19 +680,9 @@ impl EditorView {
                     .child(Slider::new(&self.texts.size).accessibility_label("Size")),
             )
             .child(Label::new(size).id(SIZE_SHOWN).text_xs());
+        let close = cx.listener(|this, _: &ClickEvent, _, cx| this.ask(Request::StepBack, cx));
         Some(
-            v_flex()
-                .id(PANEL)
-                .test_support()
-                .w(px(320.))
-                .flex_none()
-                .min_h_0()
-                .overflow_y_scroll()
-                .gap_2()
-                .p_3()
-                .rounded_md()
-                .border_1()
-                .border_color(theme.border)
+            look::sheet(PANEL, "Text", Box::new(close), cx)
                 .child(Input::new(words).id(WORDS))
                 .child(section("Font", row().children(fonts).into_any_element()))
                 .child(section("Size", sizer.into_any_element()))
@@ -702,8 +692,8 @@ impl EditorView {
                 ))
                 .child(section("Style", row().children(styles).into_any_element()))
                 .child(section("Place", row().children(places).into_any_element()))
-                .child(section("In", row().children(arrives).into_any_element()))
-                .child(section("Out", row().children(leaves).into_any_element())),
+                .child(section("Enter", row().children(arrives).into_any_element()))
+                .child(section("Exit", row().children(leaves).into_any_element())),
         )
     }
 }

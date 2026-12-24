@@ -11,14 +11,15 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{ActiveTheme, Disableable, Selectable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, h_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, ElementId, InteractiveElement, ParentElement, Styled, div, px};
+use gpui_kit::{Context, ElementId, InteractiveElement, ParentElement, Styled, div};
 use recorder_core::edit::keys::Request;
 use recorder_core::edit::transition::{Kind, LONGEST, SHORTEST, Transition};
 use recorder_core::edit::{self, Edit};
 
-use super::{EditorView, Open, time_text};
+use super::{EditorView, Open, look, time_text};
+use crate::ui;
 
 /// The Transitions tile.
 pub const TILE: &str = "editor-transitions";
@@ -166,16 +167,10 @@ impl EditorView {
 
     /// The Transitions tile.
     pub(super) fn transition_tile(&self, open: &Open, cx: &Context<Self>) -> Button {
-        let tile = Button::new(TILE)
-            .icon(IconName::SlidersHorizontal)
-            .label("Transitions")
+        let icon = IconName::SquareSplitHorizontal;
+        look::tile(TILE, icon, "Transitions", open.transitions.is_some())
             .disabled(open.error.is_some())
-            .on_click(cx.listener(|this, _, _, cx| this.ask(Request::TransitionSheet, cx)));
-        if open.transitions.is_some() {
-            tile.primary()
-        } else {
-            tile
-        }
+            .on_click(cx.listener(|this, _, _, cx| this.ask(Request::TransitionSheet, cx)))
     }
 
     /// The transitions sheet, when it is open.
@@ -210,9 +205,7 @@ impl EditorView {
                 .aria_selected(chosen)
                 .test_support()
                 .child(
-                    Button::new(kind_button_id(pick))
-                        .label(name)
-                        .selected(chosen)
+                    ui::choice(kind_button_id(pick), name, chosen)
                         .disabled(cut.is_none())
                         .on_click(ask(Request::Transition(kind))),
                 )
@@ -250,28 +243,23 @@ impl EditorView {
                     .on_click(ask(Request::TransitionLength(stepped(STEP)))),
             );
         Some(
-            v_flex()
-                .id(SHEET)
-                .test_support()
-                .w(px(220.))
-                .flex_shrink_0()
-                .gap_3()
-                .p_3()
-                .rounded_md()
-                .border_1()
-                .border_color(cx.theme().border)
-                .child(Label::new("Transitions"))
-                .child(Label::new(whose).id(WHOSE).text_sm().text_color(muted))
-                .child(v_flex().gap_2().children(kinds))
-                .child(Label::new("Length").text_sm().text_color(muted))
-                .child(length)
-                .child(
-                    Button::new(ALL)
-                        .ghost()
-                        .label("Apply to all cuts")
-                        .disabled(cut.is_none())
-                        .on_click(ask(Request::TransitionOnAllCuts)),
-                ),
+            look::sheet(
+                SHEET,
+                "Transitions",
+                Box::new(ask(Request::TransitionSheet)),
+                cx,
+            )
+            .child(look::about(whose, cx).id(WHOSE))
+            .child(h_flex().flex_wrap().gap_2().children(kinds))
+            .child(Label::new("Length").text_sm().text_color(muted))
+            .child(length)
+            .child(
+                Button::new(ALL)
+                    .ghost()
+                    .label("Apply to all cuts")
+                    .disabled(cut.is_none())
+                    .on_click(ask(Request::TransitionOnAllCuts)),
+            ),
         )
     }
 }

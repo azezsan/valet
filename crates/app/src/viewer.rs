@@ -1,5 +1,5 @@
-//! The picture viewer: one screenshot over the whole window, the way the
-//! player shows a video.
+//! The picture viewer: one screenshot over the whole window but its title bar,
+//! the way the player shows a video.
 //!
 //! The window holds one [`PictureView`] and draws it above its pages. It
 //! shows nothing until a picture is asked for with [`show`], and nothing
@@ -27,7 +27,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{ActiveTheme, Selectable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, AppContext, ClickEvent, ClipboardEntry, ClipboardItem, Context, Entity, EventEmitter,
@@ -39,11 +39,10 @@ use recorder_core::pictures::{ViewerRequest, viewer_key_request};
 use recorder_core::platform;
 
 use crate::player::{ItemRequest, PlayerEvent, made_text};
+use crate::ui;
 
 /// Element ids of what the viewer shows.
 pub const VIEWER: &str = "viewer";
-/// The dimmed library around the viewer. A click on it closes the viewer.
-pub const AROUND: &str = "viewer-around";
 pub const BACK: &str = "viewer-back";
 pub const TITLE: &str = "viewer-title";
 /// When the picture was made, its size as a file, and its size in pixels.
@@ -67,8 +66,6 @@ pub const SAID: &str = "viewer-said";
 /// Why the picture cannot be shown.
 pub const ERROR: &str = "viewer-error";
 
-/// The dimmed edge of the window left around the viewer, in pixels.
-const EDGE: f32 = 28.;
 /// How long the viewer says something for.
 const SAID_FOR: Duration = Duration::from_secs(4);
 
@@ -463,14 +460,21 @@ impl Render for PictureView {
             cx.listener(move |this, _: &ClickEvent, window, cx| this.ask(request, window, cx))
         };
         let (star, star_name) = if open.picture.kept {
-            (IconName::StarOff, "Stop keeping")
+            (
+                Icon::new(IconName::Star).text_color(cx.theme().warning),
+                "Stop keeping",
+            )
         } else {
-            (IconName::Star, "Keep")
+            (Icon::new(IconName::Star), "Keep")
         };
+        // Laid out as the player's, so each button is where it was.
         let top_bar = h_flex()
-            .gap_3()
-            .p_2()
+            .flex_shrink_0()
+            .gap_2()
+            .px_3()
+            .py_2()
             .items_center()
+            .bg(cx.theme().title_bar)
             .child(
                 Button::new(BACK)
                     .ghost()
@@ -482,26 +486,50 @@ impl Render for PictureView {
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(Label::new(open.picture.title.clone()).id(TITLE))
+                    .px_1()
+                    .child(
+                        Label::new(open.picture.title.clone())
+                            .id(TITLE)
+                            .text_sm()
+                            .font_semibold()
+                            .truncate(),
+                    )
                     .child(
                         Label::new(open.details())
                             .id(DETAILS)
-                            .text_sm()
+                            .text_xs()
+                            .truncate()
                             .text_color(muted),
                     ),
             )
             .child(
-                Button::new(COPY)
+                Button::new(KEEP)
                     .ghost()
-                    .icon(IconName::Copy)
-                    .label("Copy")
-                    .on_click(ask(ViewerRequest::Copy)),
+                    .icon(star)
+                    .tooltip(star_name)
+                    .accessibility_label(star_name)
+                    .on_click(ask(ViewerRequest::KeepOrNot)),
+            )
+            .child(
+                Button::new(SHOW_IN_FOLDER)
+                    .ghost()
+                    .icon(IconName::FolderOpen)
+                    .tooltip("Show in folder")
+                    .accessibility_label("Show in folder")
+                    .on_click(ask(ViewerRequest::ShowInFolder)),
+            )
+            .child(
+                Button::new(RECYCLE)
+                    .ghost()
+                    .icon(IconName::Trash)
+                    .tooltip("Move to Recycle Bin")
+                    .accessibility_label("Move to Recycle Bin")
+                    .on_click(ask(ViewerRequest::Recycle)),
             )
             // The picture editor (#72).
             .child(
                 Button::new(EDIT)
-                    .ghost()
-                    .icon(IconName::Scissors)
+                    .icon(IconName::Pencil)
                     .label("Edit")
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         if let Some(path) = this.showing() {
@@ -514,28 +542,11 @@ impl Render for PictureView {
                     })),
             )
             .child(
-                Button::new(KEEP)
-                    .ghost()
-                    .icon(star)
-                    .selected(open.picture.kept)
-                    .tooltip(star_name)
-                    .accessibility_label(star_name)
-                    .on_click(ask(ViewerRequest::KeepOrNot)),
-            )
-            .child(
-                Button::new(SHOW_IN_FOLDER)
-                    .ghost()
-                    .icon(IconName::FolderOpen)
-                    .label("Show in folder")
-                    .on_click(ask(ViewerRequest::ShowInFolder)),
-            )
-            .child(
-                Button::new(RECYCLE)
-                    .ghost()
-                    .icon(IconName::Trash)
-                    .tooltip("Move to Recycle Bin")
-                    .accessibility_label("Move to Recycle Bin")
-                    .on_click(ask(ViewerRequest::Recycle)),
+                Button::new(COPY)
+                    .primary()
+                    .icon(IconName::Copy)
+                    .label("Copy")
+                    .on_click(ask(ViewerRequest::Copy)),
             );
 
         let shown = match (&open.full, &open.small) {
@@ -552,20 +563,15 @@ impl Render for PictureView {
                 .test_support()
         });
         let over_the_picture = |id: &'static str, text: String| {
+            let message = ui::floating(cx);
             div()
                 .absolute()
-                .top_2()
+                .bottom_4()
                 .left_0()
                 .right_0()
                 .flex()
                 .justify_center()
-                .child(
-                    div()
-                        .px_2()
-                        .rounded_md()
-                        .bg(gpui_kit::black().opacity(0.6))
-                        .child(Label::new(text).id(id).text_sm()),
-                )
+                .child(message.child(Label::new(text).id(id).text_sm()))
         };
         let said = open.said.clone().map(|said| over_the_picture(SAID, said));
         let error = open
@@ -581,12 +587,20 @@ impl Render for PictureView {
                 .flex()
                 .items_center()
                 .child(
-                    Button::new(id)
-                        .ghost()
-                        .icon(icon)
-                        .tooltip(name)
-                        .accessibility_label(name)
-                        .on_click(ask(request)),
+                    // On the picture, so dark and white whatever the
+                    // theme says.
+                    div()
+                        .rounded_full()
+                        .bg(gpui_kit::black().opacity(0.5))
+                        .child(
+                            Button::new(id)
+                                .ghost()
+                                .rounded(px(999.))
+                                .icon(Icon::new(icon).text_color(gpui_kit::white()))
+                                .tooltip(name)
+                                .accessibility_label(name)
+                                .on_click(ask(request)),
+                        ),
                 )
         };
         let screen = div()
@@ -605,43 +619,22 @@ impl Render for PictureView {
                     "Previous",
                     ViewerRequest::Previous,
                 )
-                .left_2(),
+                .left_4(),
             )
-            .child(beside(NEXT, IconName::ChevronRight, "Next", ViewerRequest::Next).right_2());
+            .child(beside(NEXT, IconName::ChevronRight, "Next", ViewerRequest::Next).right_4());
 
-        div()
+        v_flex()
             .id(VIEWER)
             .test_support()
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::key_pressed))
             .absolute()
             .inset_0()
-            .child(
-                div()
-                    .id(AROUND)
-                    .test_support()
-                    .absolute()
-                    .inset_0()
-                    .bg(gpui_kit::black().opacity(0.8))
-                    // Nothing under the viewer is hovered, clicked or
-                    // scrolled.
-                    .occlude()
-                    .on_click(ask(ViewerRequest::Leave)),
-            )
-            .child(
-                v_flex()
-                    .absolute()
-                    .top(px(EDGE))
-                    .bottom(px(EDGE))
-                    .left(px(EDGE))
-                    .right(px(EDGE))
-                    .overflow_hidden()
-                    .rounded_lg()
-                    .bg(cx.theme().background)
-                    .occlude()
-                    .child(top_bar)
-                    .child(screen),
-            )
+            .bg(gpui_kit::black())
+            // Nothing under the viewer is hovered, clicked or scrolled.
+            .occlude()
+            .child(top_bar)
+            .child(screen)
             .into_any_element()
     }
 }

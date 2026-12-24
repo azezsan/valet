@@ -49,3 +49,8 @@ velopack = "=1.2.161"
 gpui-kit = { version = "=0.13.0", features = ["test-support"] }
 recorder-media = { path = "../media", features = ["test-support"] }
 tempfile = "3"
+
+# The real fonts, for the pictures of the window (`src/pictures.rs`). The
+# same crate GPUI Kit's GPUI uses, so it moves with the Kit.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui-pre-apple = "=0.3.16"

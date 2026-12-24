@@ -172,7 +172,7 @@ fn millis(time: SystemTime) -> i64 {
 /// (`Game 2026-12-10 21-03-11`), the match (` match 81038409`), the " (2)"
 /// of a second file with the same name, and an export's " (edited)". A file
 /// named only with a match id is titled after its game, Deadlock.
-fn title(path: &Path) -> String {
+pub fn title(path: &Path) -> String {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let recording = stem.strip_suffix(EDITED).unwrap_or(&stem);
     match recording_name::read(recording) {
