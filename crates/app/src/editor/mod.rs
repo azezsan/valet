@@ -73,12 +73,14 @@ use gpui_kit::{
 use recorder_core::edit::keys::{self, Request};
 use recorder_core::edit::{self, Edit, History};
 use recorder_core::library::Kind;
+use recorder_core::playback::Loudness;
 use recorder_core::share::time_text;
 use recorder_media::Direction;
 use recorder_render::{Exported, ShownEdit};
 
 use crate::library::LibraryFiles;
 use crate::player::Playback;
+use crate::player::sound as player_sound;
 use crate::settings::SettingsStore;
 use crate::ui;
 use export::Job;
@@ -122,7 +124,7 @@ const LOOK_EVERY: Duration = Duration::from_millis(100);
 /// A video another part of the app asked to be edited. It waits here
 /// until a window's editor exists to take it.
 #[derive(Default)]
-pub struct Asked(Option<PathBuf>);
+pub struct Asked(Option<(PathBuf, Duration)>);
 
 struct AskedGlobal(Entity<Asked>);
 
@@ -140,8 +142,14 @@ fn asked(cx: &mut App) -> Entity<Asked> {
 /// Opens the editor on `video`, now or when the window next opens. The
 /// file must be here: an online-only one is downloaded by whoever asks.
 pub fn open(video: PathBuf, cx: &mut App) {
+    open_at(video, Duration::ZERO, cx);
+}
+
+/// The same with the playhead `at` that place in the video, where it was
+/// being watched.
+pub fn open_at(video: PathBuf, at: Duration, cx: &mut App) {
     asked(cx).update(cx, |asked, cx| {
-        asked.0 = Some(video);
+        asked.0 = Some((video, at));
         cx.notify();
     });
 }
@@ -170,6 +178,8 @@ pub struct EditorView {
     seek: Entity<SliderState>,
     /// The seek bar is being dragged, so it must not follow the clock.
     seeking: bool,
+    /// Escape found nothing in the editor to step out of.
+    nothing_open: bool,
     _subscriptions: [Subscription; 3],
     // Speed, reverse and hold (#64).
     sliders: pace::Sliders,
@@ -284,7 +294,11 @@ impl Open {
 
     /// Opens the preview on the edit as it is now, paused at `at`.
     fn preview(&mut self, at: Duration, cx: &mut App) {
-        if let Some(old) = self.playback.take() {
+        // The picture on show stays until the new preview has its first:
+        // the area does not go black at every change.
+        let mut on_show = None;
+        if let Some(mut old) = self.playback.take() {
+            on_show = old.hand_over();
             old.close(cx);
         }
         self.runs = self.history.edit().runs();
@@ -293,13 +307,19 @@ impl Open {
         // pace (#64) and from every video it holds, with its sound mixed.
         self.sound_previewed();
         match Playback::open_edit(self.history.edit(), &self.shown, cx) {
-            Ok(playback) => {
+            Ok(mut playback) => {
                 if !at.is_zero() {
                     playback.player().seek(at);
+                }
+                if let Some(picture) = on_show {
+                    playback.take_over(picture);
                 }
                 self.playback = Some(playback);
             }
             Err(e) => {
+                if let Some(picture) = on_show {
+                    cx.drop_image(picture, None);
+                }
                 log::warn!("{e}");
                 self.error = Some(e.to_string());
             }
@@ -316,7 +336,12 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) -> Self {
         let asked = asked(cx);
-        let seek = cx.new(|_| SliderState::new().min(0.).max(1.).step(0.001));
+        let seek = cx.new(|_| {
+            SliderState::new()
+                .min(0.)
+                .max(1.)
+                .step(crate::player::SEEK_STEP)
+        });
         let subscriptions = [
             cx.observe(&asked, |this, asked, cx| this.take_asked(&asked, cx)),
             cx.subscribe(&seek, |this, _, event: &SliderEvent, cx| {
@@ -340,6 +365,7 @@ impl EditorView {
             opened: 0,
             seek,
             seeking: false,
+            nothing_open: false,
             _subscriptions: subscriptions,
             sliders: pace::Sliders::new(cx),
             colours: colours::Panel::new(cx),
@@ -352,9 +378,14 @@ impl EditorView {
     }
 
     fn take_asked(&mut self, asked: &Entity<Asked>, cx: &mut Context<Self>) {
-        if let Some(video) = asked.update(cx, |asked, _| asked.0.take()) {
-            self.open(video, cx);
+        if let Some((video, at)) = asked.update(cx, |asked, _| asked.0.take()) {
+            self.open(video, at, cx);
         }
+    }
+
+    /// Whether a video is in the editor.
+    pub fn is_open(&self) -> bool {
+        self.open.is_some()
     }
 
     fn player(&self) -> Option<&recorder_media::Player> {
@@ -362,8 +393,9 @@ impl EditorView {
         Some(playback.player())
     }
 
-    /// Starts an edit of `video` in place of the current one.
-    fn open(&mut self, video: PathBuf, cx: &mut Context<Self>) {
+    /// Starts an edit of `video` in place of the current one, with the
+    /// playhead at `at`.
+    fn open(&mut self, video: PathBuf, at: Duration, cx: &mut Context<Self>) {
         self.shut(cx);
         self.opened += 1;
         let title = recorder_core::library::title(&video);
@@ -401,7 +433,7 @@ impl EditorView {
             said: None,
         };
         if open.error.is_none() {
-            open.preview(Duration::ZERO, cx);
+            open.preview(at.min(length), cx);
         }
         self.open = Some(open);
         self.seeking = false;
@@ -422,6 +454,15 @@ impl EditorView {
         if let Some(playback) = open.playback {
             playback.close(cx);
         }
+    }
+
+    fn set_loudness(&mut self, loudness: Loudness, cx: &mut Context<Self>) {
+        player_sound::set_loudness(loudness, cx);
+        if let Some(player) = self.player() {
+            player.set_volume(loudness.volume);
+            player.set_muted(loudness.muted);
+        }
+        cx.notify();
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
@@ -492,7 +533,7 @@ impl EditorView {
                     && !self.vertical_steps_back(cx)
                     && let Some(open) = &mut self.open
                 {
-                    open.step_back();
+                    self.nothing_open = !open.step_back();
                 }
                 return;
             }
@@ -556,6 +597,13 @@ impl EditorView {
             player.play();
         };
         match request {
+            Request::Louder => self.set_loudness(player_sound::loudness(cx).louder(), cx),
+            Request::Quieter => self.set_loudness(player_sound::loudness(cx).quieter(), cx),
+            Request::MuteOrUnmute => {
+                self.set_loudness(player_sound::loudness(cx).mute_or_unmute(), cx);
+            }
+            // The window's, which the key handler has.
+            Request::FullScreenOrWindow => {}
             Request::PlayOrPause if player.is_playing() => player.pause(),
             Request::PlayOrPause | Request::Play => play(),
             Request::Pause => player.pause(),
@@ -692,6 +740,10 @@ impl EditorView {
         let Some(open) = &mut self.open else {
             return;
         };
+        // One thing is chosen at a time, so that Delete removes what was
+        // clicked last and not a chip chosen before.
+        open.blur.chosen = None;
+        open.text_let_go();
         if with_others {
             if !open.chosen.remove(&place) {
                 open.chosen.insert(place);
@@ -805,7 +857,14 @@ impl EditorView {
         else {
             return;
         };
+        self.nothing_open = false;
         self.ask(request, cx);
+        // The last thing Escape steps out of is full screen: a video
+        // edited from the full-screen player opens the editor there.
+        let leaves = std::mem::take(&mut self.nothing_open) && window.is_fullscreen();
+        if leaves || request == Request::FullScreenOrWindow {
+            window.toggle_fullscreen();
+        }
         // Before the control that has the keyboard sees the key: Space
         // must not also press the button last clicked.
         cx.stop_propagation();

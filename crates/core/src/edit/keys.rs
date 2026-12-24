@@ -40,9 +40,14 @@ pub enum Request {
     Delete,
     Undo,
     Redo,
-    /// Step back: out of what is open, then out of the choice of parts.
-    /// It never leaves the editor.
+    /// Step back: out of what is open, then out of the choice of parts,
+    /// then out of full screen. It never leaves the editor.
     StepBack,
+    // The preview's loudness and the window, as in the player.
+    Louder,
+    Quieter,
+    MuteOrUnmute,
+    FullScreenOrWindow,
 
     // Speed, reverse and hold (#64). None of these has a key.
     /// Open the speed sheet, or shut it.
@@ -154,6 +159,10 @@ pub fn key_request(key: &str, control: bool, shift: bool) -> Option<Request> {
         "s" => Split,
         "delete" | "backspace" => Delete,
         "escape" => StepBack,
+        "up" => Louder,
+        "down" => Quieter,
+        "m" => MuteOrUnmute,
+        "f" => FullScreenOrWindow,
         // Colours (#68).
         "c" => Colours,
         // Text (#65).
@@ -182,6 +191,10 @@ mod tests {
             ("delete", Request::Delete),
             ("backspace", Request::Delete),
             ("escape", Request::StepBack),
+            ("up", Request::Louder),
+            ("down", Request::Quieter),
+            ("m", Request::MuteOrUnmute),
+            ("f", Request::FullScreenOrWindow),
             // Colours (#68).
             ("c", Request::Colours),
         ];

@@ -6,8 +6,8 @@
 use std::fs;
 use std::time::{Duration, Instant};
 
-use gpui_kit::test::TestWindowExt;
-use gpui_kit::{ElementId, Point, TestAppContext, point};
+use gpui_kit::test::{TestEventExt, TestWindowExt};
+use gpui_kit::{ElementId, MouseButton, Point, TestAppContext, point};
 use recorder_core::edit::colours::Look;
 use recorder_core::edit::picture::{Shape, ShapeMark};
 use recorder_core::settings::Settings;
@@ -502,6 +502,91 @@ fn a_drag_with_the_pen_draws_a_line(cx: &mut TestAppContext) {
     drag_over_the_picture((0.55, 0.9), (0.95, 0.9), cx);
     until_drawn(cx);
     assert!(shown_picture(cx).line_at((0.75, 0.9), [10, 132, 255]));
+}
+
+#[gpui_kit::test]
+fn a_line_is_on_the_picture_while_it_is_being_drawn(cx: &mut TestAppContext) {
+    let mut f = Fixture::new();
+    let picture = f.put_screenshot("Deadlock/a.png");
+    f.edit(&picture, cx);
+    click(DRAW, cx);
+    let area = in_window(cx, |window, _| window.find(PREVIEW).bounds());
+    let picture = crate::editor::zoom::picture_in(area, 320. / 240.);
+    let place = |x: f32, y: f32| {
+        let (width, height) = (picture.size.width * x, picture.size.height * y);
+        point(picture.origin.x + width, picture.origin.y + height)
+    };
+
+    in_window(cx, |window, cx| {
+        window.pointer_down(place(0.55, 0.75), MouseButton::Left, cx);
+        window.pointer_move(place(0.95, 0.75), Some(MouseButton::Left), cx);
+    });
+    until_drawn(cx);
+
+    // The button is still down, and nothing is an undo step yet.
+    assert!(shown_picture(cx).line_at((0.75, 0.75), MARK));
+    assert!(is_disabled(UNDO, cx));
+
+    press("escape", cx);
+    until_drawn(cx);
+    assert!(near(shown_picture(cx).at((0.75, 0.75)), WHITE));
+}
+
+#[gpui_kit::test]
+fn back_asks_before_work_that_was_not_saved_is_lost(cx: &mut TestAppContext) {
+    let mut f = Fixture::new();
+    let picture = f.put_screenshot("Deadlock/a.png");
+    f.edit(&picture, cx);
+    click(DRAW, cx);
+    drag_over_the_picture((0.55, 0.75), (0.95, 0.75), cx);
+
+    click(BACK, cx);
+    assert!(is_shown(QUESTION, cx));
+    click(KEEP_EDITING, cx);
+    assert!(!is_shown(QUESTION, cx));
+    assert!(!is_disabled(SAVE, cx), "the line is gone");
+
+    // What was saved is not lost by leaving.
+    click(SAVE, cx);
+    until_said(cx);
+    click(BACK, cx);
+    assert!(!is_shown(EDITOR, cx));
+}
+
+#[gpui_kit::test]
+fn leave_throws_the_work_away_only_after_the_question(cx: &mut TestAppContext) {
+    let mut f = Fixture::new();
+    let picture = f.put_screenshot("Deadlock/a.png");
+    f.edit(&picture, cx);
+    click(DRAW, cx);
+    drag_over_the_picture((0.55, 0.75), (0.95, 0.75), cx);
+
+    click(BACK, cx);
+    click(LEAVE, cx);
+
+    assert!(!is_shown(EDITOR, cx));
+    assert_eq!(names(&f, "Deadlock"), ["a.png"]);
+}
+
+#[gpui_kit::test]
+fn copy_puts_the_edited_picture_on_the_clipboard_and_writes_no_file(cx: &mut TestAppContext) {
+    let mut f = Fixture::new();
+    let picture = f.put_screenshot("Deadlock/a.png");
+    f.edit(&picture, cx);
+    click(DRAW, cx);
+    drag_over_the_picture((0.55, 0.75), (0.95, 0.75), cx);
+
+    press("ctrl-c", cx);
+
+    assert_eq!(until_said(cx), "Copied");
+    assert_eq!(names(&f, "Deadlock"), ["a.png"]);
+    let copied = cx.update(|cx| cx.read_from_clipboard()).unwrap();
+    let gpui_kit::ClipboardEntry::Image(copied) = &copied.entries[0] else {
+        panic!("no picture on the clipboard");
+    };
+    let copied = image::load_from_memory(copied.bytes()).unwrap().into_rgb8();
+    assert_eq!(copied.dimensions(), (320, 240));
+    assert!(near(copied.get_pixel(240, 180).0, MARK));
 }
 
 #[gpui_kit::test]

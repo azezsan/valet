@@ -224,17 +224,30 @@ impl Tools {
     }
 
     /// Escape: out of a drag, then out of the chosen text, then out of
-    /// the tool. Returns whether the preview is to be drawn again.
+    /// the tool. Returns whether there was one of them to step out of.
     pub(super) fn step_back(&mut self) -> bool {
-        if self.drag.take().is_some() {
-            return false;
+        self.drag.take().is_some()
+            || self.chosen_text.take().is_some()
+            || self.tool.take().is_some()
+    }
+
+    /// Puts the line or the shape being drawn on `edit`, as letting go
+    /// now would.
+    pub(super) fn add_what_is_drawn(&self, edit: &mut PictureEdit) {
+        let Some(drag) = &self.drag else {
+            return;
+        };
+        let (Some(&from), Some(&to)) = (drag.path.first(), drag.path.last()) else {
+            return;
+        };
+        let drawn = match self.tool {
+            Some(Tool::Draw) => pen_line(&drag.path),
+            Some(Tool::Shapes) => self.mark_shape.drawn(from, to),
+            _ => None,
+        };
+        if let Some(stroke) = drawn {
+            edit.add_mark(stroke, self.mark_colour);
         }
-        if self.chosen_text.take().is_some() {
-            return false;
-        }
-        let was_cropping = self.is_cropping();
-        self.tool = None;
-        was_cropping
     }
 }
 
@@ -563,6 +576,9 @@ impl PictureEditor {
             return;
         };
         drag.path.extend(share);
+        if matches!(open.tools.tool, Some(Tool::Draw | Tool::Shapes)) {
+            self.redraw(cx);
+        }
         cx.notify();
     }
 
@@ -612,6 +628,8 @@ impl PictureEditor {
             }
             _ => {}
         }
+        // What was too short to keep goes from the preview.
+        self.redraw(cx);
         cx.notify();
     }
 
@@ -655,18 +673,10 @@ impl PictureEditor {
         let edit = open.history.edit();
         let drawn = open.tools.drag.as_ref().and_then(|drag| {
             let (&from, &to) = (drag.path.first()?, drag.path.last()?);
-            let corners = || {
-                Some(Area {
-                    left: from.0.min(to.0),
-                    top: from.1.min(to.1),
-                    width: (to.0 - from.0).abs(),
-                    height: (to.1 - from.1).abs(),
-                })
-            };
             match tool {
                 Tool::Crop => edit.crop_drawn(open.tools.crop_shape, from, to),
                 Tool::Blur => recorder_core::edit::blur::drawn(from, to),
-                Tool::Shapes => corners(),
+                // A line or a shape is on the preview itself.
                 _ => None,
             }
         });

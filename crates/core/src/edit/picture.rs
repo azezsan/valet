@@ -467,7 +467,11 @@ pub enum PictureRequest {
     Undo,
     Redo,
     Save,
-    /// Escape: out of typing, then out of the tool. It never leaves.
+    /// Put the picture as the edit makes it on the clipboard.
+    Copy,
+    FullScreenOrWindow,
+    /// Escape: out of typing, then out of the tool, then out of full
+    /// screen. It never leaves the editor.
     StepBack,
     /// Takes away the chosen text.
     Delete,
@@ -482,10 +486,13 @@ pub fn picture_key_request(key: &str, control: bool, shift: bool) -> Option<Pict
             ("z", false) => Some(Undo),
             ("z", true) | ("y", false) => Some(Redo),
             ("s", false) => Some(Save),
+            ("c", false) => Some(Copy),
             _ => None,
         };
     }
     Some(match key {
+        // As in the player.
+        "f" => FullScreenOrWindow,
         "escape" => StepBack,
         "delete" | "backspace" => Delete,
         _ => return None,
@@ -788,6 +795,8 @@ mod tests {
         assert_eq!(key("z", true, true), Some(Redo));
         assert_eq!(key("y", true, false), Some(Redo));
         assert_eq!(key("s", true, false), Some(Save));
+        assert_eq!(key("c", true, false), Some(Copy));
+        assert_eq!(key("f", false, false), Some(FullScreenOrWindow));
         assert_eq!(key("escape", false, false), Some(StepBack));
         assert_eq!(key("delete", false, false), Some(Delete));
         assert_eq!(key("backspace", false, false), Some(Delete));

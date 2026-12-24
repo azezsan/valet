@@ -10,7 +10,8 @@
 //! - A video opened with a draft shows the whole video under a question.
 //!   Continue puts the draft in as one change, so one undo gives the whole
 //!   video back. Start over deletes the draft.
-//! - Back with work asks before leaving. Leaving keeps the draft.
+//! - Back with work asks before leaving. Leaving keeps the draft. Back
+//!   while an export is being made asks too, because leaving stops it.
 //!
 //! While a question is shown nothing else is done to the edit: see
 //! [`EditorView::asked_a_question`].
@@ -53,6 +54,8 @@ enum Question {
     Continue(Box<Edit>),
     /// Whether to leave with work that was not exported.
     Leave,
+    /// Whether to leave while an export is being made, which stops it.
+    StopExport,
 }
 
 /// What a button of a question answers.
@@ -140,8 +143,13 @@ impl EditorView {
         let Some(open) = &mut self.open else {
             return;
         };
-        if open.drafting.question.is_none() && open.is_work() {
-            open.drafting.question = Some(Question::Leave);
+        let asks = match (open.job.is_some(), open.is_work()) {
+            (true, _) => Some(Question::StopExport),
+            (false, true) => Some(Question::Leave),
+            (false, false) => None,
+        };
+        if open.drafting.question.is_none() && asks.is_some() {
+            open.drafting.question = asks;
             return cx.notify();
         }
         self.close(cx);
@@ -156,7 +164,9 @@ impl EditorView {
         };
         match (&open.drafting.question, request) {
             (None, _) => return false,
-            (Some(Question::Leave), Request::StepBack) => self.answer(Answer::KeepEditing, cx),
+            (Some(Question::Leave | Question::StopExport), Request::StepBack) => {
+                self.answer(Answer::KeepEditing, cx);
+            }
             _ => {}
         }
         true
@@ -174,7 +184,7 @@ impl EditorView {
             (Some(Question::Continue(_)), Answer::StartOver) => {
                 self.files.drafts.delete(&open.video);
             }
-            (Some(Question::Leave), Answer::Leave) => self.close(cx),
+            (Some(Question::Leave | Question::StopExport), Answer::Leave) => self.close(cx),
             _ => {}
         }
     }
@@ -194,6 +204,12 @@ impl EditorView {
                 "Your changes are kept, and offered when you edit this video again.",
                 (KEEP_EDITING, "Keep editing", Answer::KeepEditing),
                 (LEAVE, "Leave", Answer::Leave),
+            ),
+            Question::StopExport => (
+                "Stop the export?",
+                "The export is not finished, and leaving stops it.",
+                (KEEP_EDITING, "Keep exporting", Answer::KeepEditing),
+                (LEAVE, "Stop and leave", Answer::Leave),
             ),
         };
         let button = |(id, label, answer): (&'static str, &'static str, Answer)| {

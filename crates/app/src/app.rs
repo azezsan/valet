@@ -104,6 +104,7 @@ pub fn start(
     cx: &mut App,
 ) {
     ui::init(cx);
+    crate::pages::library::look_at_now(cx);
     let status = cx.new(|_| status);
     let settings = cx.new(|_| settings);
     let activity = cx.new(|_| Recent::default());

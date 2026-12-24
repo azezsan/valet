@@ -7917,7 +7917,7 @@ dependencies = [
 
 [[package]]
 name = "recorder-app"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "async-channel",
  "dirs 6.0.0",
@@ -7940,7 +7940,7 @@ dependencies = [
 
 [[package]]
 name = "recorder-core"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "aes-gcm",
  "getrandom 0.4.3",
@@ -7966,7 +7966,7 @@ dependencies = [
 
 [[package]]
 name = "recorder-media"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "cpal",
  "ffmpeg-next",
@@ -7977,7 +7977,7 @@ dependencies = [
 
 [[package]]
 name = "recorder-process"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "libobs-simple",
  "libobs-wrapper",
@@ -7991,7 +7991,7 @@ dependencies = [
 
 [[package]]
 name = "recorder-render"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "cosmic-text",
  "image",
@@ -8004,7 +8004,7 @@ dependencies = [
 
 [[package]]
 name = "recorder-site-window"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "async-channel",
  "log",
@@ -8952,7 +8952,7 @@ dependencies = [
 
 [[package]]
 name = "shadowplay-recorder"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "log",
  "recorder-core",

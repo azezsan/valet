@@ -1,6 +1,6 @@
 # Windows's clipboard
 
-What the picture viewer's Copy relies on to put a picture and its file on the clipboard together (`copy_picture` in `crates/core/src/platform/windows_clipboard.rs`, the bytes in `crates/core/src/pictures.rs`). Read from Microsoft's documentation of `OpenClipboard`, `SetClipboardData`, the standard clipboard formats, `BITMAPINFOHEADER` and `DROPFILES` on 2026-12-11.
+What Copy in the picture viewer and in the picture editor relies on (`copy_picture` in `crates/core/src/platform/windows_clipboard.rs`, the bytes in `crates/core/src/pictures.rs`). The viewer puts a picture and its file on the clipboard together. The editor puts only the picture there, without `CF_HDROP`, because what it copies was never saved. Read from Microsoft's documentation of `OpenClipboard`, `SetClipboardData`, the standard clipboard formats, `BITMAPINFOHEADER` and `DROPFILES` on 2026-12-11.
 
 ## Version
 

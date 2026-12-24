@@ -42,6 +42,35 @@ fn leave_an_edit(f: &mut Fixture, cx: &mut TestAppContext) -> PathBuf {
 }
 
 #[gpui_kit::test]
+fn back_while_an_export_is_made_asks_because_leaving_stops_it(cx: &mut TestAppContext) {
+    let mut f = Fixture::new();
+    let video = f.put_video("Deadlock/a.mp4", 20);
+    f.edit(&video, cx);
+    // The first second goes, so that every frame is drawn and encoded.
+    press("right", cx);
+    press("s", cx);
+    click(part_id(0), cx);
+    click(DELETE, cx);
+    click(EXPORT, cx);
+    click(crate::editor::export_panel::START, cx);
+
+    click(BACK, cx);
+
+    assert_eq!(shown(QUESTION_TITLE, cx), "Stop the export?");
+    press("escape", cx);
+    assert!(!is_shown(QUESTION, cx));
+    assert!(is_shown(EDITOR, cx));
+
+    click(BACK, cx);
+    click(LEAVE, cx);
+
+    assert!(!is_shown(EDITOR, cx));
+    until("took the unfinished file away", cx, |_| {
+        f.names("Deadlock") == ["a.mp4"]
+    });
+}
+
+#[gpui_kit::test]
 fn the_draft_is_saved_one_second_after_the_last_change(cx: &mut TestAppContext) {
     let mut f = Fixture::new();
     let video = f.put_video("Deadlock/a.mp4", 4);

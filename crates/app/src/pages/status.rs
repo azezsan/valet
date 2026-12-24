@@ -245,7 +245,11 @@ fn dot(live: bool, colour: Hsla) -> impl IntoElement {
         light
             .with_animation(
                 "recording-light",
+                // Each step draws the whole window, for as long as a game is
+                // recorded: ten a second look the same as every refresh of
+                // the screen, and leave the PC to the game.
                 Animation::new(Duration::from_secs(2))
+                    .with_max_fps(10.)
                     .repeat()
                     .with_easing(pulsating_between(0.35, 1.)),
                 |light, strength| light.opacity(strength),

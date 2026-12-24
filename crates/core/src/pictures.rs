@@ -137,7 +137,10 @@ pub enum ViewerRequest {
     Recycle,
     /// Mark the picture kept, or take the mark off.
     KeepOrNot,
-    /// Close the viewer.
+    /// Open the picture editor on it.
+    Edit,
+    FullScreenOrWindow,
+    /// Leave full screen, or close the viewer when not in full screen.
     Leave,
 }
 
@@ -157,6 +160,9 @@ pub fn viewer_key_request(key: &str, control: bool) -> Option<ViewerRequest> {
         "left" | "pageup" => Previous,
         "right" | "pagedown" => Next,
         "delete" => Recycle,
+        // As in the player.
+        "e" => Edit,
+        "f" => FullScreenOrWindow,
         "escape" => Leave,
         _ => return None,
     })
@@ -305,6 +311,8 @@ mod tests {
             ("pagedown", false, Next),
             ("delete", false, Recycle),
             ("escape", false, Leave),
+            ("e", false, Edit),
+            ("f", false, FullScreenOrWindow),
             ("c", true, Copy),
             ("d", true, KeepOrNot),
         ];

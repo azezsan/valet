@@ -199,6 +199,11 @@ fn pictures_of_the_app() {
         app.click(video);
         app.wait(Duration::from_secs(2));
         app.take("player");
+        // What full screen looks like while its controls show.
+        app.act(|window, cx| window.press("f", cx));
+        app.wait(Duration::from_millis(300));
+        app.take("player-full-screen");
+        app.act(|window, cx| window.press("f", cx));
     }
     if app.wants(&["share"]) {
         app.click(crate::player::SHARE);

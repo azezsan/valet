@@ -165,13 +165,14 @@ impl Open {
         self.pacing.said = None;
     }
 
-    /// Escape: out of the sheet, then out of the choice of parts.
-    pub(super) fn step_back(&mut self) {
+    /// Escape: out of the sheet, then out of the choice of parts. Returns
+    /// whether there was one of them to step out of.
+    pub(super) fn step_back(&mut self) -> bool {
         if std::mem::take(&mut self.pacing.sheet) {
             self.pacing.said = None;
-        } else {
-            self.chosen.clear();
+            return true;
         }
+        !std::mem::take(&mut self.chosen).is_empty()
     }
 
     /// The chosen parts' places, in order.

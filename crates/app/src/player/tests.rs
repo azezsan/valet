@@ -557,6 +557,56 @@ fn in_full_screen_the_top_bar_hides_with_the_floating_bar(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn in_full_screen_the_picture_has_all_of_the_screen_whether_the_bars_show_or_not(
+    cx: &mut TestAppContext,
+) {
+    let _file = paused_on_a_long_video(cx);
+    let bounds = |id: &'static str, cx: &mut TestAppContext| {
+        in_window(cx, |window, _| window.find(id).bounds())
+    };
+    // In a window the bar has its own place over the picture's.
+    assert_eq!(bounds(TOP_BAR, cx).bottom(), bounds(SCREEN, cx).top());
+
+    press("f", cx);
+
+    assert!(is_shown(TOP_BAR, cx));
+    let all = in_window(cx, |window, _| window.viewport_size());
+    let under_the_bars = bounds(SCREEN, cx);
+    assert_eq!(under_the_bars.origin, point(px(0.), px(0.)));
+    assert_eq!(under_the_bars.size, all);
+    assert_eq!(bounds(TOP_BAR, cx).top(), px(0.));
+
+    press("space", cx);
+    rest(cx);
+
+    assert!(!is_shown(TOP_BAR, cx));
+    assert_eq!(bounds(SCREEN, cx), under_the_bars);
+}
+
+#[gpui_kit::test]
+fn a_click_on_the_top_bar_in_full_screen_is_no_click_on_the_picture(cx: &mut TestAppContext) {
+    let _file = paused_on_a_long_video(cx);
+    press("f", cx);
+
+    click(TITLE, cx);
+
+    assert_eq!(name(PLAY, cx), "Play");
+}
+
+#[gpui_kit::test]
+fn what_the_player_says_in_full_screen_is_clear_of_the_top_bar(cx: &mut TestAppContext) {
+    let _file = paused_on_a_long_video(cx);
+    press("f", cx);
+
+    press("i", cx);
+
+    in_window(cx, |window, _| {
+        let buttons = window.find(BACK).bounds();
+        assert!(window.find(READOUT).bounds().top() >= buttons.bottom());
+    });
+}
+
+#[gpui_kit::test]
 fn h264_hevc_and_av1_videos_each_play(cx: &mut TestAppContext) {
     let events = start_app(false, cx);
 

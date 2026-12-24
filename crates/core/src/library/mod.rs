@@ -70,6 +70,12 @@ impl Kind {
         self != Self::Screenshot
     }
 
+    /// A video that is not a whole recording: saved from instant replay,
+    /// cut from a recording, or exported.
+    pub fn is_clip(self) -> bool {
+        matches!(self, Self::Clip | Self::Export)
+    }
+
     /// The word the index stores for the kind.
     fn word(self) -> &'static str {
         match self {

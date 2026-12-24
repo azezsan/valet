@@ -24,9 +24,11 @@
 //!
 //! A card under the pointer shows its controls: a checkbox, Edit, Share (a
 //! video's) and the star that keeps the item. The button beside the title
-//! and a right click open a menu of everything that can be done. F2, a double click on the title, or the menu renames an item
-//! where its title is. Checkboxes, Ctrl+click and Select all build a
-//! selection, which a bar at the foot of the page acts on. What is allowed
+//! and a right click open a menu of everything that can be done. F2, a
+//! double click on the title, or the menu renames an item where its title
+//! is. Checkboxes, Ctrl+click, Shift+click (from the last one selected),
+//! Ctrl+A and Select all build a selection, which a bar at the foot of the
+//! page and Delete act on, and Escape lets go. What is allowed
 //! to happen to a file is the core's (`library::recycle`,
 //! `library::delete_permanently`, `library::rename`): the page only asks
 //! and shows the answer. Deleting for good is asked about in the bar
@@ -66,8 +68,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, Div, ElementId, Entity, EventEmitter,
-    FocusHandle, KeyDownEvent, ObjectFit, Pixels, RenderImage, Size, Stateful, Subscription,
-    Window, div, img, px, relative, size,
+    FocusHandle, Focusable, KeyDownEvent, Keystroke, Modifiers, ObjectFit, Pixels, RenderImage,
+    Size, Stateful, Subscription, Window, div, img, px, relative, size,
 };
 // #43, and #50: for the press that drags a card out of the window.
 use gpui_kit::{MouseButton, MouseDownEvent, MouseMoveEvent, Point, Task};
@@ -94,6 +96,7 @@ pub const PAGE: &str = "Library";
 /// Element ids of what the page shows.
 pub const SHOW_ALL: &str = "library-show-all";
 pub const SHOW_VIDEOS: &str = "library-show-videos";
+pub const SHOW_CLIPS: &str = "library-show-clips";
 pub const SHOW_SCREENSHOTS: &str = "library-show-screenshots";
 pub const SHOW_KEPT: &str = "library-show-kept";
 /// The page's heading: the game shown, or that it is every game.
@@ -111,6 +114,8 @@ pub const EMPTY: &str = "Just play. Valet records your game by itself, and the v
                          you are done.";
 pub const NO_FOLDER: &str = "Choose where Valet should keep your recordings, and you are ready.";
 pub const NOTHING_FOUND: &str = "Nothing here matches what is shown.";
+pub const NO_CLIPS: &str = "What you save from instant replay, cut out of a recording or export \
+                            from the editor is here.";
 pub const NOTHING_KEPT: &str = "Star a video or a screenshot to find it here. What you keep is \
                                 never deleted to make room.";
 
@@ -187,6 +192,11 @@ pub const BAR_PHONE: &str = "library-bar-phone";
 /// The answers to the bar's question about deleting for good.
 pub const DELETE_YES: &str = "library-delete-yes";
 pub const DELETE_NO: &str = "library-delete-no";
+/// What was just done, for a few seconds: how much went to the Recycle
+/// Bin.
+pub const DONE: &str = "library-done";
+/// Empties the search box, under the words that nothing was found.
+pub const CLEAR_SEARCH: &str = "library-clear-search";
 /// What went wrong with the last thing asked for, and its close button.
 pub const NOTICE: &str = "library-notice";
 pub const NOTICE_CLOSE: &str = "library-notice-close";
@@ -240,8 +250,21 @@ const CARD_TEXT_HEIGHT: f32 = 54.;
 const EDGE: f32 = 1.;
 /// How often the page looks whether the watcher saw the folder change.
 const LOOK_EVERY: Duration = Duration::from_millis(100);
+/// How long the page says what was just done.
+const DONE_FOR: Duration = Duration::from_secs(4);
 /// How many thumbnails are made at once.
 const MAKING_AT_ONCE: usize = 2;
+
+/// When the library was last looked at: when its window last closed, or
+/// the app started. What was made since is new when it opens.
+struct LookedAt(SystemTime);
+
+impl gpui_kit::Global for LookedAt {}
+
+/// Notes that the library is looked at now.
+pub fn look_at_now(cx: &mut App) {
+    cx.set_global(LookedAt(SystemTime::now()));
+}
 
 pub struct LibraryPage {
     settings: Entity<SettingsStore>,
@@ -267,6 +290,8 @@ pub struct LibraryPage {
     folder_changed: Arc<AtomicBool>,
     /// The selected items, by their files.
     selected: HashSet<PathBuf>,
+    /// The item last selected by itself: a Shift+click selects from there.
+    selected_last: Option<PathBuf>,
     /// The item under the pointer: the one that shows its controls.
     hovered: Option<PathBuf>,
     renaming: Option<Renaming>,
@@ -274,6 +299,8 @@ pub struct LibraryPage {
     asking: Option<Asking>,
     /// What went wrong with the last thing asked for.
     notice: Option<String>,
+    /// What was just done, and what clears it after [`DONE_FOR`].
+    done: Option<(String, Task<()>)>,
     /// Holds the keyboard for the page, so that F2 reaches it.
     focus: FocusHandle,
     _settings_changed: Subscription,
@@ -410,10 +437,12 @@ impl LibraryPage {
             watcher: None,
             folder_changed,
             selected: HashSet::new(),
+            selected_last: None,
             hovered: None,
             renaming: None,
             asking: None,
             notice: None,
+            done: None,
             focus: cx.focus_handle(),
             _settings_changed,
             search: None,
@@ -426,6 +455,7 @@ impl LibraryPage {
             scrolled_to: Point::default(),
             // A window closed while a card previews gives its picture back.
             _released: cx.on_release(|page, cx| {
+                look_at_now(cx);
                 if let Some(preview) = page.preview.take() {
                     preview.close(cx);
                 }
@@ -460,9 +490,15 @@ impl LibraryPage {
         if folder == self.folder && (self.listing.is_scanned() || self.scanning) {
             return;
         }
+        // The library of the folder the page opens on was looked at before;
+        // one chosen since never was, and all of it is as old as it is.
+        let looked_at = match self.folder.is_none() && !self.listing.is_scanned() {
+            true => cx.try_global::<LookedAt>().map(|looked| looked.0),
+            false => None,
+        };
         self.folder = folder;
         self.stop_the_hover_preview(cx);
-        self.listing = Listing::default();
+        self.listing = Listing::looked_at(looked_at);
         // #44: the search box keeps its text, so the new listing keeps
         // the search.
         if let Some((search, _)) = &self.search {
@@ -472,10 +508,12 @@ impl LibraryPage {
         self.layout.current = false;
         self.unreadable = None;
         self.selected.clear();
+        self.selected_last = None;
         self.hovered = None;
         self.renaming = None;
         self.asking = None;
         self.notice = None;
+        self.done = None;
         self.watcher = self.folder.as_ref().and_then(|folder| {
             let changed = self.folder_changed.clone();
             let watching = library::watch(folder, library::QUIET, move || {
@@ -581,18 +619,22 @@ impl LibraryPage {
     }
 
     fn show(&mut self, show: Show, cx: &mut Context<Self>) {
-        self.stop_the_hover_preview(cx);
         self.listing.show(show);
+        self.other_cards(cx);
+    }
+
+    /// Other cards are shown than before: the list starts at its top.
+    fn other_cards(&mut self, cx: &mut Context<Self>) {
+        self.stop_the_hover_preview(cx);
         self.layout.current = false;
+        self.scroll.set_offset(Point::default());
         cx.notify();
     }
 
     /// Shows the items of one game, or of every game.
     pub fn show_group(&mut self, group: Option<String>, cx: &mut Context<Self>) {
-        self.stop_the_hover_preview(cx);
         self.listing.show_group(group);
-        self.layout.current = false;
-        cx.notify();
+        self.other_cards(cx);
     }
 
     /// The game shown, or `None` for every game.
@@ -620,10 +662,8 @@ impl LibraryPage {
         let typed = cx.subscribe(&search, |page, search, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 let text = search.read(cx).value().to_string();
-                page.stop_the_hover_preview(cx);
                 page.listing.search(&text);
-                page.layout.current = false;
-                cx.notify();
+                page.other_cards(cx);
             }
         });
         self.search = Some((search.clone(), typed));
@@ -635,6 +675,9 @@ impl LibraryPage {
         let Some(item) = self.listing.items().get(place) else {
             return;
         };
+        let file = item.path.clone();
+        self.listing.seen(&file);
+        let item = &self.listing.items()[place];
         // One item is open at a time: a video in the player, or a
         // screenshot in the viewer.
         if item.kind.is_video() && item.is_online_only() {
@@ -642,7 +685,7 @@ impl LibraryPage {
             self.edit_the_download = false;
             self.download_and_play(file, title, cx);
         } else if item.kind.is_video() {
-            viewer::close(cx);
+            viewer::make_way(cx);
             let video = player::Video {
                 path: item.path.clone(),
                 title: item.title.clone(),
@@ -653,7 +696,7 @@ impl LibraryPage {
             };
             player::play(video, cx);
         } else {
-            player::close(cx);
+            player::make_way(cx);
             let picture = viewer::Picture {
                 path: item.path.clone(),
                 title: item.title.clone(),
@@ -773,12 +816,21 @@ impl LibraryPage {
         self.listing.items().iter().find(|item| item.path == file)
     }
 
-    /// A click on a card: with Ctrl held it selects, otherwise it opens.
-    fn clicked(&mut self, place: usize, select: bool, cx: &mut Context<Self>) {
-        if select {
-            if let Some(item) = self.listing.items().get(place) {
-                self.select(item.path.clone(), None, cx);
-            }
+    /// A click on a card: with Ctrl held it selects, with Shift held it
+    /// selects from the item last selected to this one, otherwise it
+    /// opens.
+    fn clicked(&mut self, place: usize, keys: Modifiers, cx: &mut Context<Self>) {
+        let Some(file) = self.listing.items().get(place).map(|i| i.path.clone()) else {
+            return;
+        };
+        if keys.shift {
+            let from = self.selected_last.clone().unwrap_or_else(|| file.clone());
+            self.selected.extend(self.listing.between(&from, &file));
+            self.selected_last.get_or_insert(file);
+            self.stop_asking_about_the_selection();
+            cx.notify();
+        } else if keys.secondary(cx) {
+            self.select(file, None, cx);
         } else {
             self.open(place, cx);
         }
@@ -787,6 +839,7 @@ impl LibraryPage {
     /// Selects `file` or not; `None` turns it over.
     fn select(&mut self, file: PathBuf, selected: Option<bool>, cx: &mut Context<Self>) {
         let selected = selected.unwrap_or(!self.selected.contains(&file));
+        self.selected_last = Some(file.clone());
         if selected {
             self.selected.insert(file);
         } else {
@@ -811,6 +864,10 @@ impl LibraryPage {
     }
 
     fn all_shown_are_selected(&self) -> bool {
+        // Asked at every draw, and mostly with nothing selected.
+        if self.selected.is_empty() {
+            return false;
+        }
         let shown = self.shown_files();
         !shown.is_empty() && shown.iter().all(|file| self.selected.contains(file))
     }
@@ -829,6 +886,7 @@ impl LibraryPage {
 
     fn clear_selection(&mut self, cx: &mut Context<Self>) {
         self.selected.clear();
+        self.selected_last = None;
         self.stop_asking_about_the_selection();
         cx.notify();
     }
@@ -839,6 +897,14 @@ impl LibraryPage {
         let items: Vec<&Item> = self.listing.items().iter().filter(selected).collect();
         let size = items.iter().map(|item| item.size).sum();
         (items.into_iter().map(|i| i.path.clone()).collect(), size)
+    }
+
+    /// How many selected items the filter does not show. What is done to
+    /// the selection is done to them too, so the bar says so.
+    fn selected_out_of_sight(&self) -> usize {
+        let shown: HashSet<PathBuf> = self.shown_files().into_iter().collect();
+        let hidden = |file: &&PathBuf| !shown.contains(*file);
+        self.selected.iter().filter(hidden).count()
     }
 
     /// Marks `file` as kept, or takes the mark off. The star turns at
@@ -968,7 +1034,7 @@ impl LibraryPage {
     /// way back.
     fn recycle(&mut self, files: Vec<PathBuf>, cx: &mut Context<Self>) {
         let bin = self.files.bin.clone();
-        self.remove(files, cx, move |files| library::recycle(&*bin, files));
+        self.remove(files, true, cx, move |files| library::recycle(&*bin, files));
     }
 
     /// Opens the bar's question about deleting the selection for good.
@@ -992,33 +1058,55 @@ impl LibraryPage {
         };
         cx.notify();
         if delete {
-            self.remove(asking.files, cx, library::delete_permanently);
+            self.remove(asking.files, false, cx, library::delete_permanently);
         }
     }
 
-    /// Removes `files` on a background thread and shows what became of
-    /// them.
+    /// Says `what` was done, for a few seconds.
+    fn say_done(&mut self, what: String, cx: &mut Context<Self>) {
+        let clears = cx.spawn(async move |page, cx| {
+            cx.background_executor().timer(DONE_FOR).await;
+            let _ = page.update(cx, |page, cx| {
+                page.done = None;
+                cx.notify();
+            });
+        });
+        self.done = Some((what, clears));
+        cx.notify();
+    }
+
+    /// Removes `files` on a background thread, to the bin or for good, and
+    /// shows what became of them.
     fn remove(
         &mut self,
         files: Vec<PathBuf>,
+        to_the_bin: bool,
         cx: &mut Context<Self>,
         how: impl FnOnce(&[PathBuf]) -> Removed + Send + 'static,
     ) {
         self.notice = None;
+        self.done = None;
         // #43: a file that plays is in use on Windows.
         self.stop_the_hover_preview(cx);
         let removing = cx.background_spawn(async move { how(&files) });
         cx.spawn(async move |page, cx| {
             let removed = removing.await;
-            let _ = page.update(cx, |page, cx| page.removed(removed, cx));
+            let _ = page.update(cx, |page, cx| page.removed(removed, to_the_bin, cx));
         })
         .detach();
     }
 
-    fn removed(&mut self, removed: Removed, cx: &mut Context<Self>) {
+    fn removed(&mut self, removed: Removed, binned: bool, cx: &mut Context<Self>) {
         for file in &removed.gone {
             self.selected.remove(file);
         }
+        if binned && !removed.gone.is_empty() {
+            let count = files_text(removed.gone.len());
+            self.say_done(format!("{count} moved to the Recycle Bin"), cx);
+        }
+        // The cards go now: reading a large folder again takes a moment.
+        self.listing.removed(&removed.gone);
+        self.layout.current = false;
         let mut notice = Vec::new();
         if !removed.in_use.is_empty() {
             let count = removed.in_use.len();
@@ -1082,14 +1170,30 @@ impl LibraryPage {
             file: file.clone(),
             widest,
         });
-        match Playback::open_hover_preview(&file, widest, cx) {
-            Ok(preview) => self.preview = Some(preview),
-            Err(e) => {
-                log::debug!("no hover preview of {}: {e}", file.display());
-                self.hover_preview.stop();
-            }
-        }
-        cx.notify();
+        // Off the main thread: opening a long recording reads its whole
+        // index, and the pointer rests on cards while the page scrolls.
+        let opening = cx.background_spawn({
+            let file = file.clone();
+            async move { Playback::open_hover_preview(&file, widest) }
+        });
+        // In place of the rest that is over, so that whatever stops the
+        // preview also stops this.
+        self.resting = Some(cx.spawn(async move |page, cx| {
+            let opened = opening.await;
+            let _ = page.update(cx, |page, cx| {
+                match opened {
+                    Ok(preview) if page.hover_preview.playing() == Some(&file) => {
+                        page.preview = Some(preview);
+                    }
+                    Ok(preview) => preview.close(cx),
+                    Err(e) => {
+                        log::debug!("no hover preview of {}: {e}", file.display());
+                        page.hover_preview.stop();
+                    }
+                }
+                cx.notify();
+            });
+        }));
     }
 
     /// Stops the hover preview: the page scrolled, a button was pressed,
@@ -1573,7 +1677,7 @@ impl LibraryPage {
                 if page.press.was_drag() {
                     return;
                 }
-                page.clicked(place, event.modifiers().secondary(cx), cx);
+                page.clicked(place, event.modifiers(), cx);
             }))
             .on_mouse_down(MouseButton::Left, {
                 let file = file.clone();
@@ -1663,7 +1767,7 @@ impl LibraryPage {
     }
 
     /// The page's heading with the search box, and under it the bar of All,
-    /// Videos, Screenshots and Kept.
+    /// Videos, Clips, Screenshots and Kept.
     fn filters(&self, search: Entity<InputState>, cx: &Context<Self>) -> impl IntoElement + use<> {
         let counts = self.listing.counts();
         let shown = self.listing.filter().show;
@@ -1705,6 +1809,7 @@ impl LibraryPage {
         let kinds = ui::segments(cx)
             .child(kind(SHOW_ALL, Show::All, "All", counts.all))
             .child(kind(SHOW_VIDEOS, Show::Videos, "Videos", counts.videos))
+            .child(kind(SHOW_CLIPS, Show::Clips, "Clips", counts.clips))
             .child(kind(
                 SHOW_SCREENSHOTS,
                 Show::Screenshots,
@@ -1762,7 +1867,11 @@ impl LibraryPage {
                 )
         } else if !self.selected.is_empty() {
             let (files, size) = self.selection();
-            let text = format!("{} selected · {}", files.len(), size_text(size));
+            let mut text = format!("{} selected · {}", files.len(), size_text(size));
+            let hidden = self.selected_out_of_sight();
+            if hidden > 0 {
+                text += &format!(" · {hidden} not shown here");
+            }
             ui::floating(cx)
                 .child(Label::new(text).id(BAR_TEXT).text_sm().px_1())
                 .child(
@@ -1818,6 +1927,20 @@ impl LibraryPage {
         )
     }
 
+    /// What was just done, while it is said.
+    fn done(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (done, _) = self.done.as_ref()?;
+        Some(
+            ui::floating(cx)
+                .child(
+                    Icon::new(IconName::Check)
+                        .small()
+                        .text_color(cx.theme().success),
+                )
+                .child(Label::new(done.clone()).id(DONE).text_sm()),
+        )
+    }
+
     fn notice(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let notice = self.notice.clone()?;
         Some(
@@ -1867,18 +1990,31 @@ impl LibraryPage {
             say(IconName::Gamepad2, "Ready for your first game", EMPTY)
         } else if self.layout.rows.is_empty() {
             let filter = self.listing.filter();
-            if filter.show == Show::Kept && self.listing.counts().all > 0 {
-                say(IconName::Star, "Nothing kept yet", NOTHING_KEPT)
-            } else {
-                say(IconName::Search, "Nothing found", NOTHING_FOUND)
+            let search = filter.search.trim();
+            if !search.is_empty() {
+                let words = format!("No title, game or match here has \u{201c}{search}\u{201d}.");
+                return say(IconName::Search, "Nothing found", &words);
+            }
+            match filter.show {
+                Show::Kept => say(IconName::Star, "Nothing kept yet", NOTHING_KEPT),
+                Show::Clips => say(IconName::Scissors, "No clips yet", NO_CLIPS),
+                _ => say(IconName::Search, "Nothing here", NOTHING_FOUND),
             }
         } else {
             None
         }
     }
 
+    fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let search = self.search_box(window, cx);
+        search.update(cx, |search, cx| search.set_value("", window, cx));
+        self.listing.search("");
+        self.other_cards(cx);
+    }
+
     /// What stands under the words of an empty page: the way to the
-    /// folder, or what the keys do once a game runs.
+    /// folder, the way out of a search, or what the keys do once a game
+    /// runs.
     fn next(&self, cx: &Context<Self>) -> Option<AnyElement> {
         if self.folder.is_none() {
             let choose = Button::new(CHOOSE_FOLDER)
@@ -1886,6 +2022,12 @@ impl LibraryPage {
                 .label("Choose a folder")
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(LibraryEvent::ChooseFolder)));
             return Some(choose.into_any_element());
+        }
+        if self.unreadable.is_none() && !self.listing.filter().search.trim().is_empty() {
+            let clear = Button::new(CLEAR_SEARCH)
+                .label("Clear the search")
+                .on_click(cx.listener(|page, _, window, cx| page.clear_search(window, cx)));
+            return Some(clear.into_any_element());
         }
         if self.unreadable.is_some() || !self.listing.items().is_empty() {
             return None;
@@ -1986,9 +2128,9 @@ impl Render for LibraryPage {
         if window.focused(cx).is_none() {
             window.focus(&self.focus, cx);
         }
-        let notice = self.notice(cx);
+        let (done, notice) = (self.done(cx), self.notice(cx));
         let bar = self.bar(cx);
-        let foot = (notice.is_some() || bar.is_some()).then(|| {
+        let foot = (done.is_some() || notice.is_some() || bar.is_some()).then(|| {
             v_flex()
                 .absolute()
                 .bottom(px(PADDING))
@@ -1996,6 +2138,7 @@ impl Render for LibraryPage {
                 .right_0()
                 .items_center()
                 .gap_2()
+                .children(done)
                 .children(notice)
                 .children(bar)
         });
@@ -2010,6 +2153,13 @@ impl Render for LibraryPage {
                 let key = &event.keystroke;
                 if key.key == "f2" && page.renaming.is_none() {
                     page.rename_by_key(window, cx);
+                }
+                let typing = page.renaming.is_some()
+                    || page.search.as_ref().is_some_and(|(search, _)| {
+                        search.read(cx).focus_handle(cx).is_focused(window)
+                    });
+                if !typing && page.selection_key(key, cx) {
+                    cx.stop_propagation();
                 }
                 if key.key == "f" && key.modifiers.secondary(cx) {
                     let search = page.search_box(window, cx);
@@ -2027,6 +2177,33 @@ impl Render for LibraryPage {
                 Self::mouse_moved,
                 |page, _| page.press.up(),
             ))
+    }
+}
+
+// The keys of a selection, as in Windows's own file lists.
+impl LibraryPage {
+    /// Ctrl+A selects everything shown, Delete sends what is selected to
+    /// the Recycle Bin, and Escape lets go of it. Returns whether the key
+    /// was one of them.
+    fn selection_key(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
+        let plain = key.modifiers == Modifiers::default();
+        match key.key.as_str() {
+            "a" if key.modifiers.secondary(cx) => {
+                self.selected.extend(self.shown_files());
+                self.stop_asking_about_the_selection();
+                cx.notify();
+            }
+            // A question is answered first: Escape is its Cancel, and
+            // Delete is no answer.
+            "escape" if plain && self.asking.is_some() => self.answer(false, cx),
+            "escape" if plain && !self.selected.is_empty() => self.clear_selection(cx),
+            "delete" if plain && self.asking.is_none() && !self.selected.is_empty() => {
+                let (files, _) = self.selection();
+                self.recycle(files, cx);
+            }
+            _ => return false,
+        }
+        true
     }
 }
 
@@ -2999,6 +3176,173 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_shift_click_selects_from_the_last_one_selected(cx: &mut TestAppContext) {
+        let f = Fixture::new();
+        for (hours, name) in (1..).zip(["a", "b", "c", "d"]) {
+            f.put(&format!("Deadlock/{name}.mp4"), hours * HOUR);
+        }
+        f.start(cx);
+        let ctrl = cx.update(|cx| Modifiers::secondary_key(cx));
+        let click_with = |place, keys, cx: &mut TestAppContext| {
+            act(cx, |window, cx| {
+                window.click_with_modifiers(card_id(place), keys, cx)
+            });
+        };
+
+        click_with(2, ctrl, cx);
+        click_with(0, Modifiers::shift(), cx);
+
+        assert!(shown(BAR_TEXT, cx).starts_with("3 selected"));
+        assert!(!is_shown(select_id(3), cx));
+
+        // From the same one, the other way.
+        click_with(3, Modifiers::shift(), cx);
+        assert!(shown(BAR_TEXT, cx).starts_with("4 selected"));
+        assert!(!is_shown(player::PLAYER, cx), "the click opened a video");
+    }
+
+    #[gpui_kit::test]
+    fn the_keys_of_windows_s_file_lists_work_on_the_cards(cx: &mut TestAppContext) {
+        let f = Fixture::new();
+        f.put("Deadlock/a.mp4", HOUR);
+        f.put("Deadlock/b.mp4", 2 * HOUR);
+        f.put_screenshot("Deadlock/c.png", 3 * HOUR);
+        f.start(cx);
+
+        // With nothing selected Delete does nothing, also under the pointer.
+        hover(0, cx);
+        press("delete", cx);
+        assert_eq!(names(&f, "Deadlock").len(), 3);
+
+        press("secondary-a", cx);
+        assert!(shown(BAR_TEXT, cx).starts_with("3 selected"));
+        press("escape", cx);
+        assert!(!is_shown(BAR_TEXT, cx));
+
+        click(SHOW_VIDEOS, cx);
+        press("secondary-a", cx);
+        press("delete", cx);
+
+        assert_eq!(names(&f, "Deadlock"), ["c.png"]);
+        assert_eq!(f.bin.holds(), ["a.mp4", "b.mp4"]);
+        assert_eq!(shown(DONE, cx), "2 files moved to the Recycle Bin");
+        cx.executor().advance_clock(DONE_FOR);
+        cx.run_until_parked();
+        assert!(!is_shown(DONE, cx));
+    }
+
+    #[gpui_kit::test]
+    fn the_keys_of_the_search_box_stay_in_it(cx: &mut TestAppContext) {
+        let f = Fixture::new();
+        f.put("Deadlock/a.mp4", HOUR);
+        f.put("Deadlock/b.mp4", 2 * HOUR);
+        f.start(cx);
+        press("secondary-a", cx);
+
+        press("secondary-f", cx);
+        act(cx, |window, cx| window.input("a", cx));
+        press("home", cx);
+        press("delete", cx);
+        press("secondary-a", cx);
+
+        assert_eq!(names(&f, "Deadlock").len(), 2, "Delete reached the cards");
+        assert!(shown(BAR_TEXT, cx).starts_with("2 selected"));
+    }
+
+    #[gpui_kit::test]
+    fn the_bar_says_when_some_of_the_selection_is_out_of_sight(cx: &mut TestAppContext) {
+        let f = Fixture::new();
+        f.put("Deadlock/a.mp4", HOUR);
+        f.put_screenshot("Deadlock/b.png", 2 * HOUR);
+        f.start(cx);
+        press("secondary-a", cx);
+        assert!(!shown(BAR_TEXT, cx).contains("not shown"));
+
+        click(SHOW_VIDEOS, cx);
+
+        let text = shown(BAR_TEXT, cx);
+        assert!(text.starts_with("2 selected"), "{text}");
+        assert!(text.ends_with(" · 1 not shown here"), "{text}");
+    }
+
+    #[gpui_kit::test]
+    fn clips_leaves_whole_recordings_out(cx: &mut TestAppContext) {
+        let f = Fixture::new();
+        f.put("Deadlock/a match.mp4", HOUR);
+        f.start(cx);
+        click(SHOW_CLIPS, cx);
+        assert_eq!(shown(MESSAGE, cx), NO_CLIPS);
+
+        f.put("Deadlock/a match (edited).mp4", 2 * HOUR);
+        open_page(PAGE, cx);
+
+        assert_eq!(label(SHOW_CLIPS, cx), "Clips (1)");
+        assert_eq!(titles(cx).len(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn other_cards_are_shown_from_their_top(cx: &mut TestAppContext) {
+        let f = Fixture::new();
+        for made in 1..60 {
+            f.put(&format!("Deadlock/{made}.mp4"), made * HOUR);
+        }
+        f.start(cx);
+        act(cx, |window, cx| {
+            let down = ScrollDelta::Pixels(point(px(0.), px(-2000.)));
+            window.scroll(card_id(0), down, cx);
+        });
+        assert!(!is_shown(title_id(0), cx), "the list did not scroll");
+
+        click(SHOW_VIDEOS, cx);
+
+        assert!(is_shown(title_id(0), cx));
+    }
+
+    #[gpui_kit::test]
+    fn what_was_recorded_while_the_window_was_closed_is_new(cx: &mut TestAppContext) {
+        let f = Fixture::new();
+        f.put("Deadlock/before.mp4", HOUR);
+        f.start(cx);
+        let window = cx.windows()[0];
+        cx.update_window(window, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        f.put("Deadlock/meanwhile.mp4", Duration::ZERO);
+
+        cx.update(crate::app::show_window);
+        cx.run_until_parked();
+
+        assert_eq!(titles(cx), ["meanwhile", "before"]);
+        assert!(is_shown(new_id(0), cx));
+        assert!(!is_shown(new_id(1), cx));
+
+        // Looked at, it is not new any more.
+        click(card_id(0), cx);
+        click(player::BACK, cx);
+        assert!(!is_shown(new_id(0), cx));
+    }
+
+    #[gpui_kit::test]
+    fn the_cards_are_not_drawn_under_the_player_and_are_where_they_were_after_it(
+        cx: &mut TestAppContext,
+    ) {
+        let f = Fixture::new();
+        f.put_video("Deadlock/a.mp4", HOUR);
+        f.start(cx);
+
+        click(card_id(0), cx);
+        assert!(is_shown(player::PLAYER, cx));
+        assert!(act(cx, |window, _| window.try_find(card_id(0)).is_none()));
+
+        press("escape", cx);
+        assert_eq!(titles(cx), ["a"]);
+        // The page has the keyboard again.
+        hover(0, cx);
+        press("f2", cx);
+        assert!(is_shown(rename_id(0), cx));
+    }
+
+    #[gpui_kit::test]
     fn select_all_takes_what_the_filter_shows_and_then_clears(cx: &mut TestAppContext) {
         let f = Fixture::new();
         f.put("Deadlock/a.mp4", HOUR);
@@ -3167,9 +3511,12 @@ mod tests {
         type_in_search("nothing like this", cx);
 
         assert_eq!(titles(cx), [] as [&str; 0]);
-        assert_eq!(shown(MESSAGE, cx), "Nothing here matches what is shown.");
+        assert_eq!(
+            shown(MESSAGE, cx),
+            "No title, game or match here has \u{201c}nothing like this\u{201d}."
+        );
 
-        type_in_search("", cx);
+        click(CLEAR_SEARCH, cx);
 
         assert_eq!(titles(cx).len(), 4);
     }
@@ -3724,6 +4071,46 @@ mod tests {
         press("escape", cx);
         assert!(!is_shown(viewer::VIEWER, cx));
         assert_eq!(titles(cx), ["shot"]);
+    }
+
+    #[gpui_kit::test]
+    fn in_full_screen_the_picture_has_all_of_the_screen_and_escape_leaves_it_first(
+        cx: &mut TestAppContext,
+    ) {
+        let f = Fixture::new();
+        f.put_screenshot("a.png", HOUR);
+        f.put_screenshot("b.png", 2 * HOUR);
+        f.start(cx);
+        click(card_id(0), cx);
+        let full_screen = |cx: &mut TestAppContext| act(cx, |window, _| window.is_fullscreen());
+
+        press("f", cx);
+
+        assert!(full_screen(cx));
+        assert!(!is_shown(viewer::TITLE, cx));
+        act(cx, |window, _| {
+            let screen = window.find(viewer::SCREEN).bounds();
+            assert_eq!(screen.origin, point(px(0.), px(0.)));
+            assert_eq!(screen.size, window.viewport_size());
+        });
+
+        // The one after is full screen as well.
+        press("right", cx);
+        assert!(full_screen(cx));
+
+        press("escape", cx);
+        assert!(!full_screen(cx));
+        assert_eq!(shown(viewer::TITLE, cx), "b");
+        press("escape", cx);
+        assert!(!is_shown(viewer::VIEWER, cx));
+
+        // The button on the picture is the way out for the mouse, and Back
+        // to the library never leaves the window filling the screen.
+        click(card_id(0), cx);
+        click(viewer::FULL_SCREEN, cx);
+        assert!(full_screen(cx));
+        click(viewer::LEAVE_FULL_SCREEN, cx);
+        assert!(!full_screen(cx));
     }
 
     #[gpui_kit::test]

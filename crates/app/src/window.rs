@@ -227,12 +227,12 @@ impl MainWindow {
             move |_, event: &PlayerEvent, cx| {
                 // Sharing is the share panel's.
                 if event.request == crate::player::ItemRequest::Share {
-                    return crate::share::open(event.path.clone(), cx);
+                    return crate::share::open_at(event.path.clone(), event.at, cx);
                 }
                 // Editing is the editor's (#61). The player plays only
                 // what is here, so there is nothing to download.
                 if event.request == crate::player::ItemRequest::Edit {
-                    return crate::editor::open(event.path.clone(), cx);
+                    return crate::editor::open_at(event.path.clone(), event.at, cx);
                 }
                 library.update(cx, |library, cx| library.asked_in_the_player(event, cx));
             }
@@ -536,6 +536,14 @@ impl MainWindow {
         })
     }
 
+    /// Whether something over the whole window hides the pages.
+    fn pages_are_covered(&self, cx: &App) -> bool {
+        self.player.read(cx).playing().is_some()
+            || self.viewer.read(cx).showing().is_some()
+            || self.editor.read(cx).is_open()
+            || self.picture_editor.read(cx).is_open()
+    }
+
     /// What became of the last save of a clip, for a few seconds.
     fn confirmation(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let said = self.confirmation.read(cx).said.clone()?;
@@ -644,6 +652,9 @@ impl Render for MainWindow {
             .items_start()
             .child(self.sidebar(cx))
             .child(content);
+        // What covers the pages whole is drawn at every picture of a video:
+        // the cards under it are not drawn with it.
+        let pages = (!self.pages_are_covered(cx)).then_some(pages);
         // A video that fills the screen has no title bar over it.
         let title_bar = (!window.is_fullscreen()).then(|| self.title_bar());
         v_flex()
@@ -656,7 +667,7 @@ impl Render for MainWindow {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .child(pages)
+                    .children(pages)
                     .child(self.player.clone())
                     .child(self.viewer.clone())
                     // The editor (#61) is over the player and under the

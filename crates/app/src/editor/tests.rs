@@ -256,6 +256,90 @@ fn e_in_the_player_opens_the_editor(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_editor_opens_where_the_player_was(cx: &mut TestAppContext) {
+    let mut f = Fixture::new();
+    let video = f.put_video("Deadlock/a.mp4", 4);
+    f.start(cx);
+    send(f.events.as_ref().unwrap(), AppEvent::PlayVideo(video), cx);
+    until("showed the video", cx, |cx| is_shown(player::PICTURE, cx));
+    press("space", cx);
+    press("5", cx);
+
+    press("e", cx);
+
+    assert_eq!(shown(TIME, cx), "0:02.0 / 0:04.0");
+}
+
+#[gpui_kit::test]
+fn f_fills_the_screen_and_escape_steps_out_of_it_last(cx: &mut TestAppContext) {
+    let full_screen = |cx: &mut TestAppContext| in_window(cx, |window, _| window.is_fullscreen());
+    let mut f = Fixture::new();
+    cut_in_two(&mut f, cx);
+    press("f", cx);
+    assert!(full_screen(cx));
+    click(part_id(0), cx);
+
+    // Out of the choice of a part first.
+    press("escape", cx);
+    assert!(!is_chosen(0, cx));
+    assert!(full_screen(cx));
+
+    press("escape", cx);
+    assert!(!full_screen(cx));
+    // And never out of the editor.
+    press("escape", cx);
+    assert!(is_shown(EDITOR, cx));
+}
+
+#[gpui_kit::test]
+fn delete_removes_the_part_clicked_last_and_not_a_text_chosen_before(cx: &mut TestAppContext) {
+    let mut f = Fixture::new();
+    cut_in_two(&mut f, cx);
+    press("t", cx);
+    assert!(is_shown(crate::editor::text::chip_id(0), cx));
+
+    click(part_id(0), cx);
+    press("delete", cx);
+
+    assert_eq!(parts(cx).len(), 1);
+    assert!(
+        is_shown(crate::editor::text::chip_id(0), cx),
+        "the text went instead"
+    );
+}
+
+#[gpui_kit::test]
+fn a_change_keeps_a_picture_on_show_while_the_preview_opens_again(cx: &mut TestAppContext) {
+    let mut f = Fixture::new();
+    cut_in_two(&mut f, cx);
+    until("showed the preview", cx, |cx| is_shown(PICTURE, cx));
+    click(part_id(0), cx);
+
+    let shown_at_once = in_window(cx, |window, cx| {
+        window.press("delete", cx);
+        window.render_frame(cx);
+        window.try_find(PICTURE).is_some()
+    });
+
+    assert!(shown_at_once, "the preview went black");
+}
+
+#[gpui_kit::test]
+fn the_arrows_and_m_set_how_loud_the_preview_is(cx: &mut TestAppContext) {
+    let mut f = Fixture::new();
+    let video = f.put_video("Deadlock/a.mp4", 2);
+    f.edit(&video, cx);
+    let loudness = |cx: &mut TestAppContext| cx.update(player_sound::loudness);
+
+    press("down", cx);
+    assert!((loudness(cx).volume - 0.95).abs() < 0.001);
+    press("m", cx);
+    assert!(loudness(cx).muted);
+    press("up", cx);
+    assert!(!loudness(cx).muted, "louder is heard");
+}
+
+#[gpui_kit::test]
 fn split_cuts_the_part_under_the_playhead_in_two(cx: &mut TestAppContext) {
     let mut f = Fixture::new();
     let video = f.put_video("Deadlock/a.mp4", 4);
