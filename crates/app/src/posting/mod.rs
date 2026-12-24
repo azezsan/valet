@@ -1256,7 +1256,10 @@ fn drive(post: &mut Post, cx: &mut App) {
                 hurried: Duration::ZERO,
                 pace,
             };
+            // Only until the user finishes the post: they may have left.
+            let awake = recorder_core::awake::while_working();
             let mut stage = Stage::after(run(&site, &steps, &mut *page, &mut host));
+            drop(awake);
             if let Stage::HandedOver { step } = stage {
                 // The user finishes the post. It still counts only on the
                 // site's own confirmation.

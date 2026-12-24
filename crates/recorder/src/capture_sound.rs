@@ -89,8 +89,8 @@ impl SoundSources {
     }
 
     /// Starts capturing what the rows ask for, or lets go of every device
-    /// and app. Returns once the captures are made, so a recording started
-    /// next has them from its beginning.
+    /// and app. Returns once the captures are made; a device opens on a
+    /// thread of OBS's, a moment later.
     pub fn listen(&mut self, context: &ObsContext, scene: &mut ObsSceneRef, listening: bool) {
         log::info!(
             "{} to sound",

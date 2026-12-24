@@ -70,6 +70,7 @@ use gpui_kit::{
     App, ClickEvent, Context, ElementId, Entity, EventEmitter, FocusHandle, Global, KeyDownEvent,
     MouseButton, ObjectFit, Subscription, Window, div, img, px, relative,
 };
+use recorder_core::awake::Watching;
 use recorder_core::edit::keys::{self, Request};
 use recorder_core::edit::{self, Edit, History};
 use recorder_core::library::Kind;
@@ -175,6 +176,7 @@ pub struct EditorView {
     /// Counts the videos opened, so that work begun for an earlier one is
     /// told apart when it comes in.
     opened: u64,
+    watching: Watching,
     seek: Entity<SliderState>,
     /// The seek bar is being dragged, so it must not follow the clock.
     seeking: bool,
@@ -363,6 +365,7 @@ impl EditorView {
             open: None,
             wants_focus: false,
             opened: 0,
+            watching: Watching::default(),
             seek,
             seeking: false,
             nothing_open: false,
@@ -1176,6 +1179,7 @@ impl Render for EditorView {
         let preview = preview.children(self.vertical_sheet_shown(open, cx));
 
         let playing = self.player().is_some_and(|player| player.is_playing());
+        self.watching.drawn(playing);
         let (play_icon, play_name) = if playing {
             (IconName::Pause, "Pause")
         } else {

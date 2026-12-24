@@ -1362,12 +1362,13 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
                     stand_in: engine == EngineKind::StandIn,
                     encoders,
                 };
+                // A game makes it listen, so it hears first what to.
+                self.tell_sound();
                 self.tell_the_game();
                 // A new process records the full screen until told.
                 if !self.apps.is_empty() {
                     self.tell_the_apps();
                 }
-                self.tell_sound();
             }
             Notice::Event(Event::EngineFailed { reason }) => {
                 // The exit that follows is what restarts it.
@@ -2130,14 +2131,15 @@ impl<L: ProcessLink, P: Pc> Recorder for BuiltInRecorder<L, P> {
     fn follow(&mut self, game: &GameIdentity) {
         self.game = game.name.to_string();
         self.follows = Some(FollowedGame::of(game));
-        self.tell_the_game();
         let process = Some(game.process.to_string());
         if self.game_process != process {
             self.game_process = process;
+            // A game makes the process listen, so it hears first what to.
             self.tell_sound();
             // What was told was about the other game.
             self.no_step_left = false;
         }
+        self.tell_the_game();
     }
 
     /// With no game to record the recorder process lets go of the
@@ -3057,6 +3059,33 @@ mod tests {
             steam_app_id: None,
         });
         assert_eq!(f.sent(&follow("eldenring.exe")), 1);
+
+        // A game makes the process listen, so it hears before that which
+        // rows to record: a new process, and one that is told of a game.
+        let order = |f: &Fixture| -> Vec<&'static str> {
+            let wire = f.wire.borrow();
+            let told = wire.sent.iter().filter_map(|command| match command {
+                Command::Sound { game, .. } => Some(match game.as_deref() {
+                    Some("eldenring.exe") => "sound of the game",
+                    _ => "sound",
+                }),
+                Command::Follow { game: Some(game) } if game.process == "eldenring.exe" => {
+                    Some("the game")
+                }
+                Command::Follow { .. } => Some("another game"),
+                _ => None,
+            });
+            told.collect()
+        };
+        assert_eq!(
+            order(&f),
+            [
+                ["sound", "another game"],
+                ["sound", "another game"],
+                ["sound of the game", "the game"]
+            ]
+            .concat()
+        );
 
         // It closed: there is no game, and a new process hears of none.
         f.recorder.game_closed();

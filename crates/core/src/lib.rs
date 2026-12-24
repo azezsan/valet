@@ -10,6 +10,7 @@
 //! is tested on any OS, with `engine` taking its OS access through `Host`.
 
 pub mod activity;
+pub mod awake;
 pub mod built_in;
 pub mod cloud;
 pub mod controller;

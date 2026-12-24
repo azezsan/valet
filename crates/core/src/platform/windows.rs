@@ -34,7 +34,7 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows::Win32::System::Power::{
     DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED,
-    PowerRegisterSuspendResumeNotification, SetThreadExecutionState,
+    EXECUTION_STATE, PowerRegisterSuspendResumeNotification, SetThreadExecutionState,
 };
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
@@ -773,12 +773,26 @@ fn recycle_on_this_thread(file: &Path) -> Result<(), BinError> {
 }
 
 pub fn keep_awake(awake: bool) {
-    let state = match awake {
+    ask_to_stay_awake(match awake {
         true => ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED,
         false => ES_CONTINUOUS,
-    };
-    // SAFETY: takes flags only. The state lasts until this thread changes
-    // it or ends.
+    });
+}
+
+pub fn keep_working(working: bool) {
+    ask_to_stay_awake(match working {
+        true => ES_CONTINUOUS | ES_SYSTEM_REQUIRED,
+        false => ES_CONTINUOUS,
+    });
+}
+
+pub fn screen_is_watched() {
+    ask_to_stay_awake(ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED);
+}
+
+fn ask_to_stay_awake(state: EXECUTION_STATE) {
+    // SAFETY: takes flags only. With `ES_CONTINUOUS` the state lasts until
+    // this thread changes it or ends; without it nothing lasts.
     if unsafe { SetThreadExecutionState(state) }.0 == 0 {
         log::warn!("Windows refused to change whether the PC is kept awake");
     }

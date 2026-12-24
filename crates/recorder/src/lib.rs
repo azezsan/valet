@@ -310,7 +310,8 @@ pub fn serve<E: Engine>(
                 reason: "a recording is already running".into(),
             }),
             Command::Start { file, video } => {
-                // Before the file begins, so that its sound does too.
+                // Before the file begins. With no game followed the devices
+                // are only being opened now, which takes them a moment.
                 listen(&mut engine, &mut listening, true);
                 let outcome = engine.start(&file, &video);
                 for (encoder, reason) in engine.failed_encoders() {

@@ -59,6 +59,7 @@ use gpui_kit::{
 };
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
+use recorder_core::awake::Watching;
 use recorder_core::library::{length_text, size_text};
 use recorder_core::playback::{CONTROLS_STAY, Loudness, Request, SPEEDS, key_request, speed_text};
 use recorder_core::seek_bar::{PREVIEW_WIDTH, mark_places, preview_step, time_at};
@@ -271,6 +272,7 @@ pub struct PlayerView {
     /// Counts what stirs the controls, so that only the last one's timer
     /// hides them.
     stirs: u64,
+    watching: Watching,
     /// Where the pointer last was: a move event for the same place is not
     /// the mouse moving.
     pointer: Option<Point<Pixels>>,
@@ -400,6 +402,7 @@ impl PlayerView {
             speed: 1.0,
             stirred: false,
             stirs: 0,
+            watching: Watching::default(),
             pointer: None,
             pointer_hidden: false,
             wheel: 0.,
@@ -850,6 +853,7 @@ impl Render for PlayerView {
         let full_screen = window.is_fullscreen();
         let player = open.playback.as_ref().map(Playback::player);
         let playing = player.is_some_and(|player| player.is_playing());
+        self.watching.drawn(playing);
         // What is held stays under the pointer, however still it is held.
         let controls_shown = self.stirred || !playing || self.seeking;
         if !controls_shown {

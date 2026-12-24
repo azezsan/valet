@@ -724,7 +724,10 @@ impl LibraryPage {
         let pc = self.files.cloud.clone();
         let download = cx.background_spawn({
             let file = file.clone();
-            async move { cloud::download(&*pc, &file) }
+            async move {
+                let _awake = recorder_core::awake::while_working();
+                cloud::download(&*pc, &file)
+            }
         });
         cx.spawn(async move |page, cx| {
             let downloaded = download.await;

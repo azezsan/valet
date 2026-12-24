@@ -211,6 +211,7 @@ impl Job {
         let (cancel, progress, result) =
             (job.cancel.clone(), job.progress.clone(), job.result.clone());
         let work = move || {
+            let _awake = recorder_core::awake::while_working();
             let made = make(&order, vertical, &progress, &cancel);
             *result.lock().unwrap_or_else(PoisonError::into_inner) = Some(made);
         };

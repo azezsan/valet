@@ -193,6 +193,7 @@ impl Keeper {
                 if self.rest(news) {
                     return;
                 }
+                self.unused_since = None;
                 device = self
                     .ask(Some(format))
                     .inspect_err(|e| log::warn!("{e}; playing unheard until there is one"))
@@ -623,15 +624,20 @@ mod tests {
     #[test]
     fn the_device_is_let_go_of_while_nothing_plays_and_opened_again_to_play() {
         let fake = Fake::new(true);
-        let out = fake.out_resting_after(Duration::from_millis(150));
+        let out = fake.out_resting_after(Duration::from_millis(400));
         let (player, _file) = playing(&out);
-        std::thread::sleep(Duration::from_millis(400));
+        std::thread::sleep(Duration::from_millis(600));
         assert!(fake.is_open(), "closed under a video that plays");
 
         player.pause();
         until("a paused video lets go of it", || !fake.is_open());
         player.play();
         until("it is open again to go on", || fake.is_open());
+        // Paused again at once: the time without use begins anew.
+        player.pause();
+        std::thread::sleep(Duration::from_millis(250));
+        assert!(fake.is_open(), "closed as soon as it was open");
+        player.play();
 
         out.play(None);
         until("with no video it is closed", || !fake.is_open());
