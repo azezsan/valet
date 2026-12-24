@@ -20,7 +20,9 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::app::AppEvent;
-use crate::app::tests::{click, send, shown, start_app_with, try_shown};
+use crate::app::tests::{
+    assert_whole_when_maximized, click, send, shown, start_app_with, try_shown,
+};
 use crate::library::LibraryFiles;
 use crate::pages::library;
 use crate::player;
@@ -738,4 +740,14 @@ fn a_file_that_is_no_video_says_so_and_cannot_be_copied(cx: &mut TestAppContext)
     let disabled = in_window(cx, |window, _| window.find(COPY).disabled());
     assert_eq!(disabled, Some(true));
     assert!(!is_shown(STRIP, cx));
+}
+
+#[gpui_kit::test]
+fn the_preview_is_whole_in_a_maximized_window(cx: &mut TestAppContext) {
+    let mut f = Fixture::new();
+    let video = f.put_video("Deadlock/a.mp4", 2);
+    f.share(&video, cx);
+    until("showed the preview", cx, |cx| is_shown(PICTURE, cx));
+
+    assert_whole_when_maximized(PICTURE, PREVIEW, cx);
 }

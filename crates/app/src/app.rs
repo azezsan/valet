@@ -416,6 +416,31 @@ pub(crate) mod tests {
         cx.run_until_parked();
     }
 
+    /// Checks that `picture` lies whole in `place` when the window has all of
+    /// a 1080p screen but the taskbar, where a picture as wide as the window
+    /// would be taller than its place.
+    pub(crate) fn assert_whole_when_maximized(
+        picture: &'static str,
+        place: &'static str,
+        cx: &mut TestAppContext,
+    ) {
+        let window = cx.windows()[0];
+        cx.simulate_window_resize(window, size(px(1920.), px(1032.)));
+        cx.run_until_parked();
+        let (picture, place) = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                (window.find(picture).bounds(), window.find(place).bounds())
+            })
+            .unwrap();
+        assert!(
+            place.contains(&picture.origin)
+                && picture.right() <= place.right()
+                && picture.bottom() <= place.bottom(),
+            "the picture at {picture:?} is cut off by its place, {place:?}"
+        );
+    }
+
     /// The text of the element `id` in the app's one window.
     pub(crate) fn shown(id: impl Into<ElementId>, cx: &mut TestAppContext) -> String {
         let id = id.into();

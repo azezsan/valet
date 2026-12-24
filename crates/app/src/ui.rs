@@ -10,22 +10,29 @@
 //! - [`advanced`] opens what most people never need.
 //! - [`keys`] draws a hotkey as key caps.
 //! - [`empty`] stands where a list has nothing to show.
+//! - [`header`] is the top of a view that has the whole window, and the
+//!   window's title bar at the same time.
+//! - [`whole_picture`] shows a picture or a video's frame whole, whatever
+//!   shape the window has.
 //!
 //! Words on a page follow the same rule as its shapes: say what a setting
 //! does for the person, and leave how it works to the "Advanced" section.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{
     ActiveTheme, Icon, Selectable, Sizable, StyledExt, Theme, ThemeConfig, ThemeConfigColors,
-    ThemeMode, h_flex, v_flex,
+    ThemeMode, TitleBar, h_flex, v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Div, ElementId, Hsla, Pixels, SharedString, Stateful, Window, div, px,
+    AnyElement, App, Div, ElementId, Hsla, ObjectFit, Pixels, RenderImage, SharedString, Stateful,
+    Window, div, img, px,
 };
 
 /// Every icon there is, so that none can be missing from the app: the
@@ -490,6 +497,65 @@ pub fn round_icon(icon: IconName, size: Pixels, colour: Hsla) -> Div {
         .rounded_full()
         .bg(colour.opacity(0.14))
         .child(Icon::new(icon).size(size * 0.46).text_color(colour))
+}
+
+/// How high a [`header`] is.
+pub const HEADER_HEIGHT: Pixels = px(52.);
+
+/// The top of a view that has the whole window: its buttons at both ends
+/// and what it shows between them. In a window it is the title bar too, so
+/// that there is one bar and not two: between the buttons it moves the
+/// window, and the window's own buttons are at its end.
+///
+/// It has no ground of its own, because it may lie on a picture.
+pub fn header(
+    start: impl InteractiveElement + IntoElement,
+    title: impl IntoElement,
+    end: impl InteractiveElement + IntoElement,
+    window: &Window,
+) -> AnyElement {
+    let row = h_flex()
+        .gap_2()
+        .items_center()
+        // Windows takes a press for the start of a move wherever the title
+        // bar is not hidden by something in front of it, and the button
+        // under the pointer would never hear of it.
+        .child(start.occlude())
+        .child(title)
+        .child(end.occlude());
+    if window.is_fullscreen() {
+        return h_flex()
+            .h(HEADER_HEIGHT)
+            .px_3()
+            .child(row.size_full())
+            .into_any_element();
+    }
+    TitleBar::new()
+        .h(HEADER_HEIGHT)
+        .border_0()
+        .bg(gpui_kit::transparent_black())
+        // Out of the flow, where a long title is cut short and cannot push
+        // the window's buttons out of the window.
+        .child(row.absolute().inset_0().pr_2())
+        .into_any_element()
+}
+
+/// A picture shown whole, as large as its place allows. The place is the
+/// element it is put in.
+///
+/// GPUI gives an image the shape of its picture. In the flow, one that is
+/// as wide as its place is then as high as that width makes it, and a
+/// place that is wider than the picture cuts it off at the bottom. Out of
+/// the flow it is exactly its place, and the picture is fitted into that.
+pub fn whole_picture(id: &'static str, picture: Arc<RenderImage>) -> impl IntoElement + use<> {
+    img(picture)
+        .id(id)
+        .absolute()
+        .inset_0()
+        .size_full()
+        .object_fit(ObjectFit::Contain)
+        // Lets a test see that the picture is on show, and where.
+        .test_support()
 }
 
 /// What stands where there is nothing to list: an icon, a title, a line of

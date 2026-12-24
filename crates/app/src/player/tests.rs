@@ -7,12 +7,12 @@ use std::time::{Duration, Instant};
 
 use async_channel::Sender;
 use gpui_kit::test::{TestEventExt, TestQueryExt, TestWindowExt};
-use gpui_kit::{MouseButton, ScrollDelta, TestAppContext, point, px};
+use gpui_kit::{MouseButton, ScrollDelta, TestAppContext, point, px, size};
 use recorder_media::testing::{TestCodec, TestFile, TestVideo};
 
 use super::*;
 use crate::app::AppEvent;
-use crate::app::tests::{click, send, shown, start_app, try_shown};
+use crate::app::tests::{assert_whole_when_maximized, click, send, shown, start_app, try_shown};
 
 pub(super) fn in_window<R>(
     cx: &mut TestAppContext,
@@ -181,14 +181,13 @@ fn back_closes_the_player_and_the_library_is_there_again(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
-fn the_player_covers_everything_under_the_title_bar(cx: &mut TestAppContext) {
+fn the_player_has_the_whole_window(cx: &mut TestAppContext) {
     let _file = playing_a_test_video(cx);
 
     in_window(cx, |window, _| {
         let player = window.find(PLAYER).bounds();
-        assert_eq!(player.origin.x, px(0.));
-        assert_eq!(player.size.width, window.viewport_size().width);
-        assert_eq!(player.bottom(), window.viewport_size().height);
+        assert_eq!(player.origin, point(px(0.), px(0.)));
+        assert_eq!(player.size, window.viewport_size());
     });
 }
 
@@ -505,7 +504,7 @@ fn a_video_plays_to_its_end_and_stops_there(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_floating_bar_hides_when_the_mouse_rests_while_playing(cx: &mut TestAppContext) {
+fn the_bars_hide_when_the_mouse_rests_while_playing(cx: &mut TestAppContext) {
     let _file = paused_on_a_long_video(cx);
     press("space", cx);
     assert!(is_shown(CONTROLS, cx));
@@ -513,13 +512,13 @@ fn the_floating_bar_hides_when_the_mouse_rests_while_playing(cx: &mut TestAppCon
     rest(cx);
 
     assert!(!is_shown(CONTROLS, cx));
-    // Outside full screen the top bar stays.
-    assert!(is_shown(BACK, cx));
+    assert!(!is_shown(TOP_BAR, cx));
 
     in_window(cx, |window, cx| {
         window.pointer_move(point(px(300.), px(300.)), None, cx);
     });
     assert!(is_shown(CONTROLS, cx));
+    assert!(is_shown(TOP_BAR, cx));
 
     // A pointer that is where it was has not moved.
     rest(cx);
@@ -527,6 +526,29 @@ fn the_floating_bar_hides_when_the_mouse_rests_while_playing(cx: &mut TestAppCon
         window.pointer_move(point(px(300.), px(300.)), None, cx);
     });
     assert!(!is_shown(CONTROLS, cx));
+}
+
+#[gpui_kit::test]
+fn the_keys_go_on_working_when_the_button_that_has_them_hides_with_its_bar(
+    cx: &mut TestAppContext,
+) {
+    let _file = paused_on_a_long_video(cx);
+    // How the button got the keyboard: by a click, or by Tab.
+    let ways: [fn(&mut TestAppContext); 3] = [
+        |cx| click(MUTE, cx),
+        |cx| click(KEEP, cx),
+        |cx| press("tab", cx),
+    ];
+    for (way, take) in ways.into_iter().enumerate() {
+        press("space", cx);
+        take(cx);
+        rest(cx);
+        assert!(!is_shown(TOP_BAR, cx));
+
+        press("space", cx);
+
+        assert_eq!(name(PLAY, cx), "Play", "way {way}");
+    }
 }
 
 #[gpui_kit::test]
@@ -557,40 +579,104 @@ fn in_full_screen_the_top_bar_hides_with_the_floating_bar(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
-fn in_full_screen_the_picture_has_all_of_the_screen_whether_the_bars_show_or_not(
+fn the_picture_has_all_of_the_window_or_screen_whether_the_bars_show_or_not(
     cx: &mut TestAppContext,
 ) {
     let _file = paused_on_a_long_video(cx);
     let bounds = |id: &'static str, cx: &mut TestAppContext| {
         in_window(cx, |window, _| window.find(id).bounds())
     };
-    // In a window the bar has its own place over the picture's.
-    assert_eq!(bounds(TOP_BAR, cx).bottom(), bounds(SCREEN, cx).top());
 
-    press("f", cx);
+    for full_screen in [false, true] {
+        if full_screen {
+            press("f", cx);
+        }
+        assert_eq!(is_full_screen(cx), full_screen);
+        assert!(is_shown(TOP_BAR, cx));
+        let all = in_window(cx, |window, _| window.viewport_size());
+        let under_the_bars = bounds(SCREEN, cx);
+        assert_eq!(under_the_bars.origin, point(px(0.), px(0.)));
+        assert_eq!(under_the_bars.size, all);
+        assert_eq!(bounds(TOP_BAR, cx).top(), px(0.));
 
-    assert!(is_shown(TOP_BAR, cx));
-    let all = in_window(cx, |window, _| window.viewport_size());
-    let under_the_bars = bounds(SCREEN, cx);
-    assert_eq!(under_the_bars.origin, point(px(0.), px(0.)));
-    assert_eq!(under_the_bars.size, all);
-    assert_eq!(bounds(TOP_BAR, cx).top(), px(0.));
+        press("space", cx);
+        rest(cx);
 
-    press("space", cx);
-    rest(cx);
-
-    assert!(!is_shown(TOP_BAR, cx));
-    assert_eq!(bounds(SCREEN, cx), under_the_bars);
+        assert!(!is_shown(TOP_BAR, cx));
+        assert_eq!(bounds(SCREEN, cx), under_the_bars);
+        press("space", cx);
+    }
 }
 
 #[gpui_kit::test]
-fn a_click_on_the_top_bar_in_full_screen_is_no_click_on_the_picture(cx: &mut TestAppContext) {
+fn a_click_on_the_top_bar_is_no_click_on_the_picture(cx: &mut TestAppContext) {
     let _file = paused_on_a_long_video(cx);
-    press("f", cx);
 
     click(TITLE, cx);
-
     assert_eq!(name(PLAY, cx), "Play");
+
+    press("f", cx);
+    click(TITLE, cx);
+    assert_eq!(name(PLAY, cx), "Play");
+}
+
+#[gpui_kit::test]
+fn the_top_bar_is_the_window_s_title_bar_until_something_opens_over_the_player(
+    cx: &mut TestAppContext,
+) {
+    let _file = paused_on_a_long_video(cx);
+    let bounds = |id: &'static str, cx: &mut TestAppContext| {
+        in_window(cx, |window, _| window.find(id).bounds())
+    };
+    let title_bar = bounds("title-bar", cx);
+    assert!(title_bar.contains(&bounds(BACK, cx).center()));
+    assert!(title_bar.contains(&bounds(SHARE, cx).center()));
+    let picture = bounds(PICTURE, cx);
+
+    click(SHARE, cx);
+
+    // The player's bar would be out of reach under the panel, and the
+    // window's buttons with it.
+    assert!(!is_shown(TOP_BAR, cx));
+    let own = bounds("title-bar", cx);
+    assert_eq!(own.origin, point(px(0.), px(0.)));
+    assert!(own.bottom() <= bounds(crate::share::PANEL, cx).top());
+    assert_eq!(bounds(PICTURE, cx), picture);
+    // A click on it is not one on the picture under it.
+    click("title-bar", cx);
+    assert!(is_shown(crate::share::PANEL, cx));
+
+    press("escape", cx);
+
+    assert!(is_shown(TOP_BAR, cx));
+    assert_eq!(bounds("title-bar", cx), title_bar);
+    assert_eq!(name(PLAY, cx), "Play");
+}
+
+#[gpui_kit::test]
+fn a_long_title_leaves_every_button_of_the_top_bar_in_the_smallest_window(cx: &mut TestAppContext) {
+    let events = start_app(false, cx);
+    let file = TestVideo::new(TestCodec::H264).make();
+    let folder = tempfile::TempDir::new().unwrap();
+    let long = folder
+        .path()
+        .join(format!("{}.mp4", "a long title ".repeat(12)));
+    std::fs::copy(file.path(), &long).unwrap();
+    send(&events, AppEvent::PlayVideo(long), cx);
+    until("showed the first picture", cx, |cx| is_shown(PICTURE, cx));
+
+    let window = cx.windows()[0];
+    let (width, height) = crate::window::LEAST_SIZE;
+    cx.simulate_window_resize(window, size(px(width), px(height)));
+    cx.run_until_parked();
+
+    in_window(cx, |window, _| {
+        let title = window.find(TITLE).bounds();
+        let (back, share) = (window.find(BACK).bounds(), window.find(SHARE).bounds());
+        assert!(back.right() <= title.left() && title.size.width > px(60.));
+        assert!(title.right() <= window.find(KEEP).bounds().left());
+        assert!(share.right() <= window.viewport_size().width);
+    });
 }
 
 #[gpui_kit::test]
@@ -682,4 +768,11 @@ fn a_file_that_is_not_a_video_says_so_and_back_still_closes(cx: &mut TestAppCont
     press("space", cx);
     press("escape", cx);
     assert!(!is_shown(PLAYER, cx));
+}
+
+#[gpui_kit::test]
+fn the_picture_is_whole_in_a_maximized_window(cx: &mut TestAppContext) {
+    let _file = playing_a_test_video(cx);
+
+    assert_whole_when_maximized(PICTURE, SCREEN, cx);
 }

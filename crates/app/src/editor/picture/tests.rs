@@ -15,7 +15,7 @@ use tempfile::TempDir;
 
 use super::tools::*;
 use super::*;
-use crate::app::tests::{click, shown, start_app_with};
+use crate::app::tests::{assert_whole_when_maximized, click, shown, start_app_with};
 
 /// The app with a recordings folder in a temp folder.
 struct Fixture {
@@ -772,4 +772,13 @@ fn a_save_that_cannot_be_written_says_so_and_leaves_nothing(cx: &mut TestAppCont
     assert!(until_said(cx).starts_with("Couldn't save the picture: "));
     assert_eq!(names(&f, "Deadlock"), ["a (edited).png.part", "a.png"]);
     assert!(!is_disabled(SAVE, cx), "it can be tried again");
+}
+
+#[gpui_kit::test]
+fn the_picture_is_whole_in_a_maximized_window(cx: &mut TestAppContext) {
+    let mut f = Fixture::new();
+    let picture = f.put_screenshot("Deadlock/shot.png");
+    f.edit(&picture, cx);
+
+    assert_whole_when_maximized(PICTURE, PREVIEW, cx);
 }

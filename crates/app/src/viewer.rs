@@ -1,5 +1,5 @@
-//! The picture viewer: one screenshot over the whole window but its title bar,
-//! the way the player shows a video.
+//! The picture viewer: one screenshot over the whole window, under a bar that
+//! is the window's title bar too, as the player's is.
 //!
 //! The window holds one [`PictureView`] and draws it above its pages. It
 //! shows nothing until a picture is asked for with [`show`], and nothing
@@ -34,8 +34,8 @@ use gpui_kit::component::{ActiveTheme, Icon, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, AppContext, ClickEvent, ClipboardEntry, ClipboardItem, Context, Entity, EventEmitter,
-    ExternalPaths, FocusHandle, Global, Image, ImageFormat, KeyDownEvent, ObjectFit, RenderImage,
-    Subscription, Window, div, img, px,
+    ExternalPaths, FocusHandle, Global, Image, ImageFormat, KeyDownEvent, RenderImage,
+    Subscription, Window, div, px,
 };
 use recorder_core::library::size_text;
 use recorder_core::pictures::{ViewerRequest, viewer_key_request};
@@ -146,6 +146,9 @@ pub struct PictureView {
     open: Option<Open>,
     /// The viewer was just opened and has not taken the keyboard yet.
     wants_focus: bool,
+    /// Something is open over the viewer, and the window has its own title
+    /// bar again.
+    covered: bool,
     /// Counts the pictures opened, so that what was read or said for an
     /// earlier one is not taken for this one's.
     opened: u64,
@@ -201,11 +204,19 @@ impl PictureView {
             focus: cx.focus_handle(),
             open: None,
             wants_focus: false,
+            covered: false,
             opened: 0,
             _subscriptions: subscriptions,
         };
         view.take_asked(&asked, cx);
         view
+    }
+
+    /// Tells the viewer, before it is drawn, whether something is open over
+    /// it. Its top bar is then empty, because the window draws its own title
+    /// bar there.
+    pub fn set_covered(&mut self, covered: bool) {
+        self.covered = covered;
     }
 
     /// The file of the picture in the viewer, if one is open.
@@ -496,40 +507,33 @@ impl Render for PictureView {
             (Icon::new(IconName::Star), "Keep")
         };
         // Laid out as the player's, so each button is where it was.
-        let top_bar = h_flex()
-            .flex_shrink_0()
+        let back = h_flex().child(
+            Button::new(BACK)
+                .ghost()
+                .icon(IconName::ArrowLeft)
+                .label("Back")
+                .on_click(ask(ViewerRequest::Leave)),
+        );
+        let title = v_flex()
+            .flex_1()
+            .min_w_0()
+            .px_1()
+            .child(
+                Label::new(open.picture.title.clone())
+                    .id(TITLE)
+                    .text_sm()
+                    .font_semibold()
+                    .truncate(),
+            )
+            .child(
+                Label::new(open.details())
+                    .id(DETAILS)
+                    .text_xs()
+                    .truncate()
+                    .text_color(muted),
+            );
+        let buttons = h_flex()
             .gap_2()
-            .px_3()
-            .py_2()
-            .items_center()
-            .bg(cx.theme().title_bar)
-            .child(
-                Button::new(BACK)
-                    .ghost()
-                    .icon(IconName::ArrowLeft)
-                    .label("Back")
-                    .on_click(ask(ViewerRequest::Leave)),
-            )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .px_1()
-                    .child(
-                        Label::new(open.picture.title.clone())
-                            .id(TITLE)
-                            .text_sm()
-                            .font_semibold()
-                            .truncate(),
-                    )
-                    .child(
-                        Label::new(open.details())
-                            .id(DETAILS)
-                            .text_xs()
-                            .truncate()
-                            .text_color(muted),
-                    ),
-            )
             .child(
                 Button::new(KEEP)
                     .ghost()
@@ -576,20 +580,20 @@ impl Render for PictureView {
                     .label("Copy")
                     .on_click(ask(ViewerRequest::Copy)),
             );
+        // As high when it is empty, so that the picture stays where it is.
+        let header = (!self.covered).then(|| ui::header(back, title, buttons, window));
+        let top_bar = div()
+            .flex_shrink_0()
+            .h(ui::HEADER_HEIGHT)
+            .bg(cx.theme().title_bar)
+            .children(header);
 
         let shown = match (&open.full, &open.small) {
             (Some(full), _) => Some((PICTURE, full.clone())),
             (None, Some(small)) => Some((THUMBNAIL, small.clone())),
             (None, None) => None,
         };
-        let picture = shown.map(|(id, picture)| {
-            img(picture)
-                .id(id)
-                .size_full()
-                .object_fit(ObjectFit::Contain)
-                // Lets a test see which picture is on show.
-                .test_support()
-        });
+        let picture = shown.map(|(id, picture)| ui::whole_picture(id, picture));
         let over_the_picture = |id: &'static str, text: String| {
             let message = ui::floating(cx);
             div()
