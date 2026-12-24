@@ -45,6 +45,10 @@ tray-icon = "0.25"
 # scripts/app-package.ts must be the same version. See docs/apis/velopack.md.
 velopack = "=1.2.161"
 
+[build-dependencies]
+# Puts the icon in valet.exe. GPUI's own build uses the same version.
+embed-resource = "3"
+
 [dev-dependencies]
 gpui-kit = { version = "=0.13.0", features = ["test-support"] }
 recorder-media = { path = "../media", features = ["test-support"] }

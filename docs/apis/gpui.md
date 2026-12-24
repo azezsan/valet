@@ -42,6 +42,7 @@ So the app depends on `gpui-kit = "=0.13.0"` alone. The Kit pins its GPUI to an 
 - **A plain button's selected look is not told to assistive technology,** so a test cannot read it either. A choice of one among several is wrapped in an element with a role and `aria_selected`.
 - **A page scrolls its own content.** The window gives a page the space beside the sidebar and no scrolling, so a page can keep a part of itself, such as a save button, in view.
 - **The window draws its own title bar** with the Kit's `TitleBar`: `TitlebarOptions::appears_transparent` hides the system's, and `app_owns_titlebar_drag` leaves moving the window to it. On Windows it also draws the minimize, maximize and close buttons; on macOS the system's stay. Everything that opens over the pages lies under it, so the window can always be moved and closed.
+- **The window's icon** is the exe's icon resource with the id 1, which GPUI loads by itself on Windows (`crates/app/assets/valet.rc`, `crates/app/build.rs`). Without one the taskbar shows a blank window.
 - **The look is one dark theme,** set once at start (`ui::init` in `crates/app/src/ui.rs`) by changing the Kit's `Theme`. Pages are built from the pieces in that file.
 - **`gpui_kit::assets::AllAssets`** holds every icon. The default `Assets` holds only those the Kit's own controls draw, and an icon that is not in it is a blank space with no error.
 - **`Window::activate_window`** and `App::activate(true)` bring a window to the front.

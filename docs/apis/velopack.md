@@ -68,7 +68,7 @@ What follows from sharing the repository:
 - To make the delta, the previous full package and its `releases.win.json` are copied into the output folder before packing. The packer then writes a feed that lists both versions. The small package only fits copies of that previous release, so `scripts/app-package.ts` notes which one it was, and packages are published only while it is still the latest (`scripts/tested-packages.ts`).
 - The packer runs on macOS for Windows as `vpk "[win]" pack ...`. That is how the script was tried without a Windows machine: `scripts/app-package.ts` with a stand-in exe produced the Setup, the full package, a delta against a first version, and the feed. A real build of the app has only been packed by CI.
 - The packer is the same on every runner, so CI keeps it in a cache (`.github/actions/package`).
-- No icon is set yet (`--icon` needs an `.ico`; the app has none). The Setup and the shortcuts show Velopack's default icon.
+- `--icon crates/app/assets/valet.ico` puts the app's icon on the Setup. The shortcuts show the one inside `valet.exe`, which `crates/app/build.rs` puts there.
 
 ## Not verified
 
