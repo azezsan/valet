@@ -1022,13 +1022,7 @@ impl Render for ShareView {
             .playback
             .as_ref()
             .and_then(Playback::picture)
-            .map(|picture| {
-                img(picture)
-                    .id(PICTURE)
-                    .size_full()
-                    .object_fit(ObjectFit::Contain)
-                    .test_support()
-            });
+            .map(|picture| ui::whole_picture(PICTURE, picture));
         let error = open.error.clone().map(|error| {
             div()
                 .p_4()

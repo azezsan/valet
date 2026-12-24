@@ -1,5 +1,5 @@
-//! The player: one video over the whole window but its title bar, with the
-//! controls and keys people know from YouTube.
+//! The player: one video over the whole window, with the controls and keys
+//! people know from YouTube.
 //!
 //! The window holds one [`PlayerView`] and draws it above its pages. It
 //! shows nothing until a video is asked for with [`play`], from a card of
@@ -16,9 +16,10 @@
 //!   by a key, a button, a click or the wheel, is a
 //!   [`Request`](recorder_core::playback::Request) and goes through
 //!   [`PlayerView::ask`].
-//! - In a window the bar with the title has its own place over the
-//!   picture. In full screen the picture has all of the screen, and that
-//!   bar lies on it and hides with the floating bar.
+//! - The picture has all of the window, as it has all of the screen in full
+//!   screen. The bar with the title lies on it, comes and goes with the
+//!   floating bar, and is the window's title bar while nothing is open over
+//!   the player: it moves the window and holds the window's buttons.
 //! - What is asked about the item rather than the playing of it (the
 //!   one before or after, edit, share, recycle, keep) leaves as a
 //!   [`PlayerEvent`], with where the video was, so that the editor and
@@ -54,8 +55,8 @@ use gpui_kit::component::{ActiveTheme, Icon, Sizable, StyledExt, h_flex, v_flex}
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, Bounds, ClickEvent, Context, ElementId, Entity, EventEmitter, FocusHandle, Global,
-    KeyDownEvent, Keystroke, MouseMoveEvent, ObjectFit, Pixels, Point, ScrollDelta, ScrollEvent,
-    Subscription, Window, canvas, div, img, linear_color_stop, linear_gradient, px, relative,
+    KeyDownEvent, Keystroke, MouseMoveEvent, Pixels, Point, ScrollDelta, ScrollEvent, Subscription,
+    Window, canvas, div, img, linear_color_stop, linear_gradient, px, relative,
 };
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -69,13 +70,15 @@ use seek_preview::SeekPreview;
 pub use seek_preview::SmallPictures;
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 
+use crate::ui;
+
 pub use playback::Playback;
 
 /// Element ids of what the player shows.
 pub const PLAYER: &str = "player";
 pub const BACK: &str = "player-back";
-/// The bar with the title. In full screen it lies over the picture and
-/// comes and goes with the controls.
+/// The bar with the title, which lies over the picture and comes and goes
+/// with the controls.
 pub const TOP_BAR: &str = "player-top-bar";
 pub const TITLE: &str = "player-title";
 /// When the video was made, its size, and its picture height and rate.
@@ -273,6 +276,9 @@ pub struct PlayerView {
     /// hides them.
     stirs: u64,
     watching: Watching,
+    /// Something is open over the player, and the window has its own title
+    /// bar again.
+    covered: bool,
     /// Where the pointer last was: a move event for the same place is not
     /// the mouse moving.
     pointer: Option<Point<Pixels>>,
@@ -403,6 +409,7 @@ impl PlayerView {
             stirred: false,
             stirs: 0,
             watching: Watching::default(),
+            covered: false,
             pointer: None,
             pointer_hidden: false,
             wheel: 0.,
@@ -419,6 +426,13 @@ impl PlayerView {
     /// The file of the video in the player, if one is open.
     pub fn playing(&self) -> Option<&Path> {
         self.open.as_ref().map(|open| open.video.path.as_path())
+    }
+
+    /// Tells the player, before it is drawn, whether something is open over
+    /// it. Its top bar is then not there: what is over the player hides the
+    /// window's buttons in it, so the window draws its own title bar.
+    pub fn set_covered(&mut self, covered: bool) {
+        self.covered = covered;
     }
 
     /// The share panel closed over the player: the keyboard and the
@@ -865,7 +879,8 @@ impl Render for PlayerView {
             // back to this view.
             window.defer(cx, hide_pointer);
         }
-        let muted = cx.theme().muted_foreground;
+        // On the picture, so near white whatever the theme says.
+        let quiet = gpui_kit::white().opacity(0.8);
         // The mouse and the wheel are heard by whichever layer of the
         // player is under the pointer: each one hides those behind it.
         let moved = || {
@@ -877,67 +892,46 @@ impl Render for PlayerView {
             cx.listener(move |this, _: &ClickEvent, window, cx| this.ask(request, window, cx))
         };
 
-        let top_bar = h_flex()
-            .id(TOP_BAR)
-            .test_support()
-            .flex_shrink_0()
-            .gap_2()
-            .px_3()
-            .py_2()
-            .items_center()
-            .map(|bar| match full_screen {
-                false => bar.bg(cx.theme().title_bar),
-                // Over the picture, which has the whole screen whether the
-                // bar shows or not, and dark enough to be read there.
-                true => bar
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .pb_10()
-                    .bg(linear_gradient(
-                        180.,
-                        linear_color_stop(gpui_kit::black().opacity(0.8), 0.),
-                        linear_color_stop(gpui_kit::black().opacity(0.), 1.),
-                    ))
-                    // A click on the bar is not a click on the picture.
-                    .occlude()
-                    .on_mouse_move(moved())
-                    .on_scroll(cx.listener(Self::wheel_turned)),
-            })
+        let back = h_flex()
+            .id("player-top-bar-start")
+            .on_mouse_move(moved())
+            .on_scroll(cx.listener(Self::wheel_turned))
             .child(
                 Button::new(BACK)
                     .ghost()
                     .icon(IconName::ArrowLeft)
                     .label("Back")
                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+            );
+        let title = v_flex()
+            .flex_1()
+            .min_w_0()
+            .px_1()
+            .child(
+                Label::new(open.video.title.clone())
+                    .id(TITLE)
+                    .text_sm()
+                    .font_semibold()
+                    .truncate(),
             )
             .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .px_1()
-                    .child(
-                        Label::new(open.video.title.clone())
-                            .id(TITLE)
-                            .text_sm()
-                            .font_semibold()
-                            .truncate(),
-                    )
-                    .child(
-                        Label::new(open.details.clone())
-                            .id(DETAILS)
-                            .text_xs()
-                            .truncate()
-                            .text_color(muted),
-                    ),
-            )
+                Label::new(open.details.clone())
+                    .id(DETAILS)
+                    .text_xs()
+                    .truncate()
+                    .text_color(quiet),
+            );
+        let buttons = h_flex()
+            .id("player-top-bar-end")
+            .gap_2()
+            .on_mouse_move(moved())
+            .on_scroll(cx.listener(Self::wheel_turned))
             // #44: which match this is a recording of.
             .children(open.video.match_id.as_deref().map(|id| {
                 Label::new(recorder_core::library::match_text(id))
                     .id(MATCH)
                     .text_xs()
-                    .text_color(muted)
+                    .text_color(quiet)
                     .px_2()
             }))
             // #41: the star that keeps the item.
@@ -992,6 +986,26 @@ impl Render for PlayerView {
                     .label("Share")
                     .on_click(ask(Request::Share)),
             );
+        let top_bar = div()
+            .id(TOP_BAR)
+            .test_support()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .pb_10()
+            // Dark enough to be read on a bright picture, and gone where it
+            // ends.
+            .bg(linear_gradient(
+                180.,
+                linear_color_stop(gpui_kit::black().opacity(0.8), 0.),
+                linear_color_stop(gpui_kit::black().opacity(0.), 1.),
+            ))
+            // A click on the bar is not a click on the picture.
+            .occlude()
+            .on_mouse_move(moved())
+            .on_scroll(cx.listener(Self::wheel_turned))
+            .child(ui::header(back, title, buttons, window));
 
         let controls = player.map(|player| {
             let time = format!(
@@ -1238,11 +1252,10 @@ impl Render for PlayerView {
                 )
         });
 
-        // In full screen the top bar comes and goes with the controls, and
-        // what is said over the picture stays clear of it.
-        let top_bar_shown = !full_screen || controls_shown;
-        let clear_of_the_bar = match full_screen && top_bar_shown {
-            true => px(64.),
+        // What is said over the picture stays clear of the top bar.
+        let top_bar_shown = controls_shown && !self.covered;
+        let clear_of_the_bar = match top_bar_shown {
+            true => ui::HEADER_HEIGHT + px(12.),
             false => px(8.),
         };
         let readout = player.filter(|_| self.readout).map(|player| {
@@ -1303,14 +1316,7 @@ impl Render for PlayerView {
             .playback
             .as_ref()
             .and_then(Playback::picture)
-            .map(|picture| {
-                img(picture)
-                    .id(PICTURE)
-                    .size_full()
-                    .object_fit(ObjectFit::Contain)
-                    // Lets a test see that a picture is on show.
-                    .test_support()
-            });
+            .map(|picture| ui::whole_picture(PICTURE, picture));
         let screen = div()
             .id(SCREEN)
             .test_support()
@@ -1333,11 +1339,6 @@ impl Render for PlayerView {
             .children(said)
             .children(controls.filter(|_| controls_shown));
 
-        let top_bar = top_bar_shown.then_some(top_bar);
-        let (above, over) = match full_screen {
-            true => (None, top_bar),
-            false => (top_bar, None),
-        };
         v_flex()
             .id(PLAYER)
             .test_support()
@@ -1350,9 +1351,8 @@ impl Render for PlayerView {
             .occlude()
             .on_mouse_move(moved())
             .on_scroll(cx.listener(Self::wheel_turned))
-            .children(above)
             .child(screen)
-            .children(over)
+            .children(top_bar_shown.then_some(top_bar))
             .into_any_element()
     }
 }

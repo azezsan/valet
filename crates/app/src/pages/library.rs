@@ -2267,7 +2267,9 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::app::tests::{click, open_page, shown, start_app_with, try_shown};
+    use crate::app::tests::{
+        assert_whole_when_maximized, click, open_page, shown, start_app_with, try_shown,
+    };
 
     /// The app with its window on the library page, a recordings folder
     /// and a data folder in a temp folder.
@@ -4275,6 +4277,17 @@ mod tests {
         assert!(full_screen(cx));
         click(viewer::LEAVE_FULL_SCREEN, cx);
         assert!(!full_screen(cx));
+    }
+
+    #[gpui_kit::test]
+    fn the_viewer_s_picture_is_whole_in_a_maximized_window(cx: &mut TestAppContext) {
+        let f = Fixture::new();
+        f.put_screenshot("a.png", HOUR);
+        f.start(cx);
+        click(card_id(0), cx);
+        until("showed the picture", cx, |cx| is_shown(viewer::PICTURE, cx));
+
+        assert_whole_when_maximized(viewer::PICTURE, viewer::SCREEN, cx);
     }
 
     #[gpui_kit::test]

@@ -6,10 +6,11 @@
 //! the way back to the library on top. The recorder card is at its foot in
 //! both ([`RecorderCard`]).
 //!
-//! Over the pages, never over the title bar, lie: the player while a video
-//! is open or the picture viewer while a screenshot is, above those the
-//! editor while a video is edited, above them the share panel, and above
-//! everything the card that sends to a phone and the confirmation.
+//! The player while a video is open, and the picture viewer while a
+//! screenshot is, have the whole window, and their own top bar is its title
+//! bar ([`ui::header`]). Over them and the pages, never over the title bar,
+//! lie: the editor while a video is edited, above it the share panel, and
+//! above everything the card that sends to a phone and the confirmation.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt;
@@ -551,6 +552,21 @@ impl MainWindow {
             || self.picture_editor.read(cx).is_open()
     }
 
+    /// Whether the view in front is the player or the viewer, whose top bar
+    /// is then the window's title bar. What opens over them has none and
+    /// leaves theirs out of reach, which the player is told here, because it
+    /// then draws no top bar.
+    fn view_in_front_has_the_title_bar(&self, cx: &mut Context<Self>) -> bool {
+        let over_both = self.editor.read(cx).is_open()
+            || self.picture_editor.read(cx).is_open()
+            || self.share.read(cx).is_open()
+            || self.phone.read(cx).is_open();
+        let viewer = self.viewer.read(cx).showing().is_some();
+        self.player
+            .update(cx, |player, _| player.set_covered(viewer || over_both));
+        (viewer || self.player.read(cx).playing().is_some()) && !over_both
+    }
+
     /// Carries over from the pages to what is over them, and back. Whatever
     /// closed the last thing over them, the pages have the keyboard again.
     /// They never fill the screen: they have no way out of it.
@@ -578,8 +594,9 @@ impl MainWindow {
         covered
     }
 
-    /// What became of the last save of a clip, for a few seconds.
-    fn confirmation(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+    /// What became of the last save of a clip, for a few seconds, `top`
+    /// under where the pages start.
+    fn confirmation(&self, top: Pixels, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let said = self.confirmation.read(cx).said.clone()?;
         let tone = if said.saved {
             Tone::Good
@@ -589,7 +606,7 @@ impl MainWindow {
         Some(
             div()
                 .absolute()
-                .top_4()
+                .top(top)
                 .left_0()
                 .right_0()
                 .flex()
@@ -690,11 +707,28 @@ impl Render for MainWindow {
         // What covers the pages whole is drawn at every picture of a video:
         // the cards under it are not drawn with it.
         let pages = (!covered).then_some(pages);
-        // A video that fills the screen has no title bar over it.
-        let title_bar = (!window.is_fullscreen()).then(|| self.title_bar());
+        // There is none in full screen, and one is enough where the view in
+        // front brings its own.
+        let has_its_own = self.view_in_front_has_the_title_bar(cx);
+        let title_bar = (!has_its_own && !window.is_fullscreen()).then(|| {
+            // Over the player, a press on it is not a click on the picture.
+            div().occlude().child(self.title_bar())
+        });
+        // Clear of the top bar of what it is shown over.
+        let confirmation = self.confirmation(
+            match has_its_own {
+                true => ui::HEADER_HEIGHT + px(12.),
+                false => px(16.),
+            },
+            cx,
+        );
         v_flex()
             .size_full()
             .bg(cx.theme().sidebar)
+            // These two have all of the window, and the title bar is drawn
+            // over them when something else is open over them.
+            .child(self.player.clone())
+            .child(self.viewer.clone())
             .children(title_bar)
             .child(
                 div()
@@ -703,8 +737,6 @@ impl Render for MainWindow {
                     .min_h_0()
                     .w_full()
                     .children(pages)
-                    .child(self.player.clone())
-                    .child(self.viewer.clone())
                     // The editor (#61) is over the player and under the
                     // share panel.
                     .child(self.editor.clone())
@@ -712,7 +744,7 @@ impl Render for MainWindow {
                     .child(self.picture_editor.clone())
                     .child(self.share.clone())
                     .child(self.phone.clone())
-                    .children(self.confirmation(cx)),
+                    .children(confirmation),
             )
     }
 }

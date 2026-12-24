@@ -14,7 +14,7 @@ use recorder_media::testing::{BeingWritten, TestCodec, TestFile, TestVideo};
 
 use super::*;
 use crate::app::AppEvent;
-use crate::app::tests::{click, send, shown, start_app, try_shown};
+use crate::app::tests::{assert_whole_when_maximized, click, send, shown, start_app, try_shown};
 use crate::pages::instant_replay::CONFIRMATION;
 
 /// The window that was in front before the look-back window opened.
@@ -320,6 +320,15 @@ fn the_hotkey_closes_the_window_and_hands_the_keys_back(cx: &mut TestAppContext)
     app.look_at(&recording, true, cx);
     assert_eq!(cx.windows().len(), 1);
     assert_eq!(app.screen.hidden_from_capture.get(), 2);
+}
+
+#[gpui_kit::test]
+fn the_picture_is_whole_in_a_window_wider_than_it_is(cx: &mut TestAppContext) {
+    let app = over_a_game(cx);
+    let (recording, _video) = recording(3, 3);
+    app.look_at(&recording, true, cx);
+
+    assert_whole_when_maximized(PICTURE, SCREEN, cx);
 }
 
 #[gpui_kit::test]

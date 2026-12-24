@@ -24,7 +24,7 @@ use crate::library::LibraryFiles;
 use crate::pages::activity::Report;
 use crate::pages::*;
 use crate::settings::SettingsStore;
-use crate::window::testing::open_page;
+use crate::window::{self, testing::open_page};
 
 struct Studio {
     cx: HeadlessAppContext,
@@ -198,12 +198,18 @@ fn pictures_of_the_app() {
     if app.wants(&["player", "share", "editor"]) {
         app.click(video);
         app.wait(Duration::from_secs(2));
+        // Paused, so that its bars show for as long as they are needed.
+        app.act(|window, cx| window.press("space", cx));
         app.take("player");
-        // What full screen looks like while its controls show.
         app.act(|window, cx| window.press("f", cx));
         app.wait(Duration::from_millis(300));
         app.take("player-full-screen");
         app.act(|window, cx| window.press("f", cx));
+        // And a window with all of a 1080p screen but the taskbar, which is
+        // wider than the video.
+        app.resize(1920., 1032.);
+        app.take("player-maximized");
+        app.resize(window::SIZE.0, window::SIZE.1);
     }
     if app.wants(&["share"]) {
         app.click(crate::player::SHARE);

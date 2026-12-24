@@ -68,7 +68,7 @@ use gpui_kit::component::{ActiveTheme, Disableable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, ClickEvent, Context, ElementId, Entity, EventEmitter, FocusHandle, Global, KeyDownEvent,
-    MouseButton, ObjectFit, Subscription, Window, div, img, px, relative,
+    MouseButton, Subscription, Window, div, px, relative,
 };
 use recorder_core::awake::Watching;
 use recorder_core::edit::keys::{self, Request};
@@ -1102,13 +1102,7 @@ impl Render for EditorView {
             .playback
             .as_ref()
             .and_then(Playback::picture)
-            .map(|picture| {
-                img(picture)
-                    .id(PICTURE)
-                    .size_full()
-                    .object_fit(ObjectFit::Contain)
-                    .test_support()
-            });
+            .map(|picture| ui::whole_picture(PICTURE, picture));
         let error = open.error.clone().map(|error| {
             div()
                 .p_4()

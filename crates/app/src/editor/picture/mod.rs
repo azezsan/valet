@@ -37,8 +37,8 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme, Disableable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Bounds, Context, Entity, EventEmitter, FocusHandle, Global, KeyDownEvent, ObjectFit,
-    Pixels, RenderImage, Subscription, Window, canvas, div, img,
+    App, Bounds, Context, Entity, EventEmitter, FocusHandle, Global, KeyDownEvent, Pixels,
+    RenderImage, Subscription, Window, canvas, div,
 };
 use recorder_core::edit::History;
 use recorder_core::edit::picture::{PictureEdit, PictureRequest, picture_key_request};
@@ -602,13 +602,10 @@ impl Render for PictureEditor {
                     .on_click(ask(PictureRequest::Save)),
             );
 
-        let picture = open.shown.as_ref().map(|(image, _)| {
-            img(image.clone())
-                .id(PICTURE)
-                .size_full()
-                .object_fit(ObjectFit::Contain)
-                .test_support()
-        });
+        let picture = open
+            .shown
+            .as_ref()
+            .map(|(image, _)| ui::whole_picture(PICTURE, image.clone()));
         let error = open.error.clone().map(|error| {
             div()
                 .p_4()

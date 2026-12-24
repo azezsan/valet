@@ -35,8 +35,7 @@ use gpui_kit::component::{ActiveTheme, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyWindowHandle, App, Bounds, ClickEvent, Context, Entity, FocusHandle, Global, KeyDownEvent,
-    ObjectFit, Subscription, Task, Window, WindowBounds, WindowKind, WindowOptions, div, img, px,
-    size,
+    Subscription, Task, Window, WindowBounds, WindowKind, WindowOptions, div, px, size,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use recorder_core::library::length_text;
@@ -54,6 +53,8 @@ use crate::ui;
 
 // Element ids of what the window shows.
 pub const TITLE: &str = "look-back-title";
+/// The area the picture is drawn in.
+pub const SCREEN: &str = "look-back-screen";
 pub const PICTURE: &str = "look-back-picture";
 /// The sentence shown in place of a picture.
 pub const MESSAGE: &str = "look-back-message";
@@ -577,14 +578,9 @@ impl Render for LookBackView {
                 let player = playback.player();
                 let (position, length) = (player.position(), player.length());
                 let following = player.is_following();
-                let picture = playback.picture().map(|picture| {
-                    img(picture)
-                        .id(PICTURE)
-                        .size_full()
-                        .object_fit(ObjectFit::Contain)
-                        // Lets a test see that a picture is on show.
-                        .test_support()
-                });
+                let picture = playback
+                    .picture()
+                    .map(|picture| ui::whole_picture(PICTURE, picture));
                 let note = note.clone().map(|note| {
                     div()
                         .absolute()
@@ -596,6 +592,8 @@ impl Render for LookBackView {
                         .child(ui::floating(cx).child(Label::new(note).id(NOTE).text_sm()))
                 });
                 let screen = div()
+                    .id(SCREEN)
+                    .test_support()
                     .relative()
                     .size_full()
                     .children(picture)

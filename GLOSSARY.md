@@ -376,11 +376,11 @@ The time of the sound being heard right now. It decides which picture is on scre
 _Avoid_: Audio clock, master clock
 
 **Player**:
-The view that plays one video over the whole window, opened from a card of the library and closed back to it. In full screen the picture has all of the screen, and its bars lie on it.
+The view that plays one video over the whole window, or the whole screen, opened from a card of the library and closed back to it. The picture has all of that room, and its bars lie on it: the top bar with the title and what to do with the video, and the floating bar.
 _Avoid_: Viewer, lightbox, player page
 
 **Floating bar**:
-The player's controls over the bottom of the picture: previous, play, next, time, seek, mute, volume, speed, the sound menu, save this picture and full screen. It hides while a video plays and the mouse rests.
+The player's controls over the bottom of the picture: previous, play, next, time, seek, mute, volume, speed, the sound menu, save this picture and full screen. It hides, and the top bar with it, while a video plays and the mouse rests.
 _Avoid_: Toolbar, control strip
 
 **Sound menu**:
