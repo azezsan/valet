@@ -115,6 +115,9 @@ pub struct MainWindow {
     settings: Entity<SettingsPage>,
     /// Whether something covered the pages when they were last drawn.
     covered: bool,
+    /// Whether anything was open over the pages then, the share panel and
+    /// the phone card too, which leave them in sight.
+    under_something: bool,
     /// Drawn over the sidebar and the page while a video is open.
     player: Entity<PlayerView>,
     _asked_in_the_player: Subscription,
@@ -315,6 +318,7 @@ impl MainWindow {
             checklist,
             settings: settings_page,
             covered: false,
+            under_something: false,
             player,
             _asked_in_the_player: asked_in_the_player,
             viewer,
@@ -547,11 +551,18 @@ impl MainWindow {
             || self.picture_editor.read(cx).is_open()
     }
 
-    /// Carries over from the pages to what covers them, and back. Whatever
-    /// closed the last thing over them, the pages have the keyboard again
-    /// and never fill the screen: they have no way out of it.
+    /// Carries over from the pages to what is over them, and back. Whatever
+    /// closed the last thing over them, the pages have the keyboard again.
+    /// They never fill the screen: they have no way out of it.
     fn cover_or_uncover(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let covered = self.pages_are_covered(cx);
+        let under_something =
+            covered || self.share.read(cx).is_open() || self.phone.read(cx).is_open();
+        if std::mem::replace(&mut self.under_something, under_something) && !under_something {
+            // Before the page is drawn, which takes the keyboard when
+            // nothing has it.
+            window.blur(cx);
+        }
         if covered == std::mem::replace(&mut self.covered, covered) {
             return covered;
         }
@@ -561,13 +572,8 @@ impl MainWindow {
             // window cannot give back a hover preview's picture.
             let library = self.library.clone();
             cx.defer(move |cx| library.update(cx, LibraryPage::covered));
-        } else {
-            // Before the page and the share panel are drawn: the one that
-            // wants the keyboard takes it then.
-            window.blur(cx);
-            if window.is_fullscreen() {
-                window.toggle_fullscreen();
-            }
+        } else if window.is_fullscreen() {
+            window.toggle_fullscreen();
         }
         covered
     }

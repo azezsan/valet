@@ -28,6 +28,10 @@ pub enum Command {
     /// whenever that cannot work, it captures the screen. It watches the
     /// window in front by itself. Not answered; each change of capture is
     /// told with [`Event::Capture`].
+    ///
+    /// While it has a game it also keeps the devices of the sound rows
+    /// open, so that a recording does not wait for them. With none it opens
+    /// them only while something is recorded or kept.
     Follow { game: Option<FollowedGame> },
     /// Say how far the recording has got. Answered by [`Event::Progress`],
     /// recording or not, so it also shows the process still answers.

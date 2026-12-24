@@ -245,6 +245,8 @@ fn listen(shared: &Arc<Shared>, listener: TcpListener, who: &Who) {
         let spawned = thread::Builder::new()
             .name("phone-connection".into())
             .spawn(move || {
+                // The user is at the phone, not at the PC.
+                let _awake = crate::awake::while_working();
                 // An accepted socket may take after the listener.
                 if stream.set_nonblocking(false).is_ok() {
                     serving.0.answer(stream, device);

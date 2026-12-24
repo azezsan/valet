@@ -245,6 +245,11 @@ impl Stage {
 impl EventEmitter<PhoneEvent> for PhoneView {}
 
 impl PhoneView {
+    /// Whether the card is over the window.
+    pub fn is_open(&self) -> bool {
+        self.card.is_some()
+    }
+
     pub fn new(settings: Entity<SettingsStore>, cx: &mut Context<Self>) -> Self {
         let asked = asked(cx);
         let subscriptions = [

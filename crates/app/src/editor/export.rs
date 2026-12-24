@@ -34,6 +34,7 @@ impl Job {
         let state = Arc::new(State::default());
         let shared = state.clone();
         let work = move || {
+            let _awake = recorder_core::awake::while_working();
             let result = match crate::renderer::shared() {
                 Some(renderer) => recorder_render::export_with(
                     &renderer,

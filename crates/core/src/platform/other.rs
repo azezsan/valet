@@ -129,6 +129,10 @@ pub fn is_in_use(_error: &io::Error) -> bool {
 
 pub fn keep_awake(_awake: bool) {}
 
+pub fn keep_working(_working: bool) {}
+
+pub fn screen_is_watched() {}
+
 pub fn wakes_from_sleep() -> u32 {
     0
 }

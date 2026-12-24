@@ -33,6 +33,11 @@ use crate::settings::RetentionRule;
 
 const VIDEO_EXTENSIONS: [&str; 5] = ["mp4", "mkv", "avi", "mov", "wmv"];
 pub const GIB: u64 = 1024 * 1024 * 1024;
+/// How far a file's time may lie before the moment it was really written:
+/// Windows stamps files with a clock that moves in steps of some
+/// milliseconds, the index keeps whole ones, and FAT disks only every other
+/// second.
+const FILE_TIME_LAG: Duration = Duration::from_secs(2);
 /// The automatic reserve is this many times the largest recording.
 const AUTOMATIC_RESERVE_FACTOR: f64 = 1.5;
 /// The automatic reserve while the folder holds no recording to learn from.
@@ -121,8 +126,8 @@ fn videos_in(folder: &Path) -> Vec<Video> {
 }
 
 /// The videos in `scope` that a rule counts and may delete, oldest first.
-/// Videos modified at or after `keep_since` belong to the recording in
-/// progress and are left out.
+/// Videos modified at or after `keep_since`, give or take
+/// [`FILE_TIME_LAG`], belong to the recording in progress and are left out.
 fn videos(folder: &Path, scope: Scope, keep_since: Option<SystemTime>) -> Vec<Video> {
     let mut videos = match scope {
         Scope::Folder => videos_in(folder),
@@ -137,7 +142,7 @@ fn videos(folder: &Path, scope: Scope, keep_since: Option<SystemTime>) -> Vec<Vi
             })
             .collect(),
     };
-    videos.retain(|v| keep_since.is_none_or(|since| v.modified < since));
+    videos.retain(|v| keep_since.is_none_or(|since| v.modified + FILE_TIME_LAG < since));
     videos.sort_by(|a, b| (a.modified, &a.path).cmp(&(b.modified, &b.path)));
     videos
 }
@@ -974,6 +979,25 @@ mod tests {
         );
         assert!(old.exists());
         assert!(new.exists());
+    }
+
+    #[test]
+    fn a_recording_whose_file_is_stamped_a_little_early_is_not_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = video(dir.path(), "old.mp4", 1, 3);
+        let in_progress = video(dir.path(), "in progress.mp4", 2, 0);
+        let stamped = in_progress.metadata().unwrap().modified().unwrap();
+        let began = stamped + Duration::from_millis(16);
+
+        assert_eq!(
+            keep_reserve(dir.path(), Scope::Folder, 0, 3 * MIB, Some(began)),
+            ReserveOutcome::Short,
+            "it would take the recording in progress too"
+        );
+        enforce_size_cap(dir.path(), Scope::Folder, 0, Some(began));
+
+        assert!(!old.exists());
+        assert!(in_progress.exists());
     }
 
     #[test]

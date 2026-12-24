@@ -1,7 +1,9 @@
 //! The system's sound output.
 //!
-//! One output stays open for as long as its owner wants sound, and plays
-//! whichever player's feed it was last given. `cpal` is used directly
+//! One output plays whichever player's feed it was last given. Its device
+//! is let go of once nothing has played for [`UNUSED_FOR`], and opened again
+//! when something does: Windows does not go to sleep by itself while a
+//! program holds a sound device open, silent or not. `cpal` is used directly
 //! rather than through a mixer, because the player needs to know exactly
 //! which samples the device has taken: that is its clock.
 //!
@@ -45,6 +47,12 @@ const SILENT_FOR: Duration = Duration::from_secs(3);
 const LATE_AFTER: Duration = Duration::from_millis(200);
 /// How often a device that works is looked at.
 const LOOK_EVERY: Duration = Duration::from_millis(100);
+/// How long nothing plays before the device is let go of. Long enough that
+/// a video paused for a moment goes on at once.
+const UNUSED_FOR: Duration = Duration::from_secs(30);
+/// How often a paused video is asked whether it plays again, with no device
+/// open.
+const PLAYS_AGAIN_EVERY: Duration = Duration::from_millis(20);
 
 /// The sound output. Dropping it closes the device.
 pub struct SoundOut {
@@ -61,6 +69,18 @@ type Playing = Arc<Mutex<Option<SoundFeed>>>;
 enum News {
     /// The device opened as this one of them stopped working.
     Lost(u64, String),
+    /// There is another feed to play, or none.
+    Feed,
+    /// Nobody wants sound any more.
+    Closed,
+}
+
+/// Why an open device is let go of.
+enum Left {
+    /// It no longer works.
+    Lost(String),
+    /// Nothing played for a while.
+    Unused,
     /// Nobody wants sound any more.
     Closed,
 }
@@ -87,10 +107,10 @@ impl SoundOut {
     /// Opens the default output device in its own preferred format. Where
     /// there is none to open, what is played goes unheard until there is.
     pub fn open() -> Self {
-        Self::over(Box::new(open_default))
+        Self::over(Box::new(open_default), UNUSED_FOR)
     }
 
-    fn over(open: Open) -> Self {
+    fn over(open: Open, rest_after: Duration) -> Self {
         let playing = Playing::default();
         let (news, heard) = mpsc::channel();
         let (say, format) = mpsc::channel();
@@ -100,6 +120,8 @@ impl SoundOut {
             news: news.clone(),
             devices: 0,
             taken: Arc::default(),
+            rest_after,
+            unused_since: None,
         };
         // The device is opened on the thread that keeps it: a stream may
         // not move between threads on every system.
@@ -125,6 +147,7 @@ impl SoundOut {
     /// silence.
     pub fn play(&self, feed: Option<SoundFeed>) {
         *self.playing.lock().unwrap_or_else(PoisonError::into_inner) = feed;
+        let _ = self.news.send(News::Feed);
     }
 }
 
@@ -146,6 +169,10 @@ struct Keeper {
     devices: u64,
     /// How often the open device has asked for samples.
     taken: Arc<AtomicU64>,
+    /// How long nothing plays before the device is let go of.
+    rest_after: Duration,
+    /// Since when nothing plays.
+    unused_since: Option<Instant>,
 }
 
 impl Keeper {
@@ -160,10 +187,28 @@ impl Keeper {
         // time to begin: the next is likely to be the same.
         let mut played = true;
         loop {
+            if self.is_unused() {
+                drop(device.take());
+                log::debug!("nothing plays: the sound output is closed until something does");
+                if self.rest(news) {
+                    return;
+                }
+                self.unused_since = None;
+                device = self
+                    .ask(Some(format))
+                    .inspect_err(|e| log::warn!("{e}; playing unheard until there is one"))
+                    .ok();
+                played = true;
+            }
             if let Some(open) = device.take() {
                 let before = self.taken.load(Ordering::Relaxed);
-                let Some(why) = self.until_lost(format, news, played) else {
-                    return;
+                let why = match self.until_left(format, news, played) {
+                    Left::Lost(why) => why,
+                    Left::Unused => {
+                        device = Some(open);
+                        continue;
+                    }
+                    Left::Closed => return,
                 };
                 drop(open);
                 let said_before = !played;
@@ -209,16 +254,48 @@ impl Keeper {
         )
     }
 
-    /// Waits while the open device works, and takes the samples it does not
-    /// ask for: at once if it is not `trusted` to begin, or else once it is
-    /// late. Returns why it no longer works, or `None` once nobody wants
-    /// sound.
-    fn until_lost(
-        &self,
-        format: SoundFormat,
-        news: &Receiver<News>,
-        trusted: bool,
-    ) -> Option<String> {
+    /// Whether a video plays, and is to be heard.
+    fn plays(&self) -> bool {
+        let playing = self.playing.lock().unwrap_or_else(PoisonError::into_inner);
+        playing.as_ref().is_some_and(SoundFeed::is_playing)
+    }
+
+    /// Whether nothing has played for long enough to let go of the device.
+    fn is_unused(&mut self) -> bool {
+        if self.plays() {
+            self.unused_since = None;
+            return false;
+        }
+        let since = self.unused_since.get_or_insert_with(Instant::now);
+        since.elapsed() >= self.rest_after
+    }
+
+    /// Waits without a device until something plays. Returns whether nobody
+    /// wants sound any more.
+    fn rest(&self, news: &Receiver<News>) -> bool {
+        while !self.plays() {
+            let paused = {
+                let playing = self.playing.lock().unwrap_or_else(PoisonError::into_inner);
+                playing.is_some()
+            };
+            // A video that is paused does not say when it goes on; with
+            // none there is nothing to do until one comes.
+            let heard = match paused {
+                true => news.recv_timeout(PLAYS_AGAIN_EVERY),
+                false => news.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            match heard {
+                Ok(News::Closed) | Err(RecvTimeoutError::Disconnected) => return true,
+                Ok(News::Lost(..) | News::Feed) | Err(RecvTimeoutError::Timeout) => {}
+            }
+        }
+        false
+    }
+
+    /// Waits while the open device works and is used, and takes the samples
+    /// it does not ask for: at once if it is not `trusted` to begin, or else
+    /// once it is late. Returns why it is to be let go of.
+    fn until_left(&mut self, format: SoundFormat, news: &Receiver<News>, trusted: bool) -> Left {
         let mut taken = self.taken.load(Ordering::Relaxed);
         let mut asked_at = Instant::now();
         let mut late_after = match trusted {
@@ -232,10 +309,13 @@ impl Keeper {
                 None => LOOK_EVERY.min(late_after),
             };
             match news.recv_timeout(wait) {
-                Ok(News::Lost(device, why)) if device == self.devices => return Some(why),
+                Ok(News::Lost(device, why)) if device == self.devices => return Left::Lost(why),
                 // The device before this one, on its way out.
-                Ok(News::Lost(..)) | Err(RecvTimeoutError::Timeout) => {}
-                Ok(News::Closed) | Err(RecvTimeoutError::Disconnected) => return None,
+                Ok(News::Lost(..) | News::Feed) | Err(RecvTimeoutError::Timeout) => {}
+                Ok(News::Closed) | Err(RecvTimeoutError::Disconnected) => return Left::Closed,
+            }
+            if self.is_unused() {
+                return Left::Unused;
             }
             let now = self.taken.load(Ordering::Relaxed);
             if now != taken {
@@ -245,7 +325,7 @@ impl Keeper {
             }
             let quiet = asked_at.elapsed();
             if quiet >= SILENT_FOR {
-                return Some("it asks for no sound".into());
+                return Left::Lost("it asks for no sound".into());
             }
             if quiet >= late_after {
                 unheard
@@ -263,7 +343,7 @@ impl Keeper {
         while unheard.started.elapsed() < ASK_EVERY {
             match news.recv_timeout(TAKE_EVERY) {
                 Ok(News::Closed) | Err(RecvTimeoutError::Disconnected) => return true,
-                Ok(News::Lost(..)) | Err(RecvTimeoutError::Timeout) => {}
+                Ok(News::Lost(..) | News::Feed) | Err(RecvTimeoutError::Timeout) => {}
             }
             unheard.take(&self.playing);
         }
@@ -424,6 +504,15 @@ mod tests {
         open: Option<Calls>,
     }
 
+    /// What keeps a fake device open: dropping it closes the device.
+    struct Closes(Arc<Mutex<FakeState>>);
+
+    impl Drop for Closes {
+        fn drop(&mut self) {
+            self.0.lock().unwrap().open = None;
+        }
+    }
+
     const HEADSET: SoundFormat = SoundFormat {
         sample_rate: 44_100,
         channels: 2,
@@ -437,8 +526,13 @@ mod tests {
         }
 
         fn out(&self) -> SoundOut {
+            self.out_resting_after(UNUSED_FOR)
+        }
+
+        fn out_resting_after(&self, rest_after: Duration) -> SoundOut {
             let state = self.0.clone();
-            SoundOut::over(Box::new(move |format, calls| {
+            let state_of_the_device = state.clone();
+            let open: Open = Box::new(move |format, calls| {
                 let mut state = state.lock().unwrap();
                 state.asked.push(format);
                 if !state.is_there {
@@ -451,9 +545,10 @@ mod tests {
                 }
                 Ok(Opened {
                     format: format.unwrap_or(HEADSET),
-                    _stream: Box::new(()),
+                    _stream: Box::new(Closes(state_of_the_device.clone())),
                 })
-            }))
+            });
+            SoundOut::over(open, rest_after)
         }
 
         fn unplug(&self) {
@@ -523,6 +618,33 @@ mod tests {
 
         let state = fake.0.lock().unwrap();
         assert_eq!(state.asked.first(), Some(&None));
+        assert!(state.asked[1..].iter().all(|&asked| asked == Some(HEADSET)));
+    }
+
+    #[test]
+    fn the_device_is_let_go_of_while_nothing_plays_and_opened_again_to_play() {
+        let fake = Fake::new(true);
+        let out = fake.out_resting_after(Duration::from_millis(800));
+        let (player, _file) = playing(&out);
+        std::thread::sleep(Duration::from_millis(1000));
+        assert!(fake.is_open(), "closed under a video that plays");
+
+        player.pause();
+        until("a paused video lets go of it", || !fake.is_open());
+        player.play();
+        until("it is open again to go on", || fake.is_open());
+        // Paused again at once: the time without use begins anew.
+        player.pause();
+        std::thread::sleep(Duration::from_millis(250));
+        assert!(fake.is_open(), "closed as soon as it was open");
+        player.play();
+
+        out.play(None);
+        until("with no video it is closed", || !fake.is_open());
+        out.play(Some(player.sound_feed()));
+        until("the next video opens it", || fake.is_open());
+
+        let state = fake.0.lock().unwrap();
         assert!(state.asked[1..].iter().all(|&asked| asked == Some(HEADSET)));
     }
 

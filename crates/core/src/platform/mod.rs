@@ -185,6 +185,18 @@ pub fn keep_awake(awake: bool) {
     imp::keep_awake(awake);
 }
 
+/// Keeps the PC from going to sleep, or lets it again. The screen may go
+/// off. Held for the calling thread, as [`keep_awake`] is.
+pub(crate) fn keep_working(working: bool) {
+    imp::keep_working(working);
+}
+
+/// Begins the time after which Windows turns the screen off, and the PC goes
+/// to sleep, again.
+pub(crate) fn screen_is_watched() {
+    imp::screen_is_watched();
+}
+
 /// How many times the PC woke from sleep since this was first asked. The
 /// first call starts the counting, so call it once early.
 pub fn wakes_from_sleep() -> u32 {

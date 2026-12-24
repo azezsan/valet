@@ -131,6 +131,10 @@ pub trait Recorder {
     /// first recording, and only while nothing is recording.
     fn follow(&mut self, game: &GameIdentity);
 
+    /// The followed game closed. What is being recorded or kept goes on
+    /// until it is told to stop.
+    fn game_closed(&mut self) {}
+
     /// The folder recordings are saved to from now on. Only called while
     /// nothing is recording.
     fn set_recordings_folder(&mut self, folder: &Path);
@@ -574,6 +578,10 @@ pub(crate) mod testing {
 
         fn follow(&mut self, game: &GameIdentity) {
             self.following = Some(game.name.to_string());
+        }
+
+        fn game_closed(&mut self) {
+            self.following = None;
         }
 
         fn set_recordings_folder(&mut self, folder: &Path) {
