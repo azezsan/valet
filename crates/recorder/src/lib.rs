@@ -67,6 +67,8 @@ pub const TICK: Duration = Duration::from_millis(250);
 /// How long a clip being written is waited for before what it is written
 /// from is dropped, or the process ends.
 const CLIP_WAIT: Duration = Duration::from_secs(120);
+/// Why instant replay ends when its picture has a size of the past.
+const OUTGROWN: &str = "the screen has another size now";
 
 /// What records. One recording at a time; [`serve`] sees to that.
 pub trait Engine {
@@ -111,9 +113,10 @@ pub trait Engine {
     fn sound(&mut self, _sound: SoundSettings, _game: Option<String>) {}
 
     /// Whether the screen now has another size than the picture instant
-    /// replay is encoding, which a recording would share. Asked right
-    /// before a recording starts beside it.
-    fn screen_outgrew_the_replay(&mut self) -> bool {
+    /// replay is encoding, which a recording would share. With `look` it
+    /// looks at the screen first, as before a recording; without, it goes
+    /// by its last regular look.
+    fn screen_outgrew_the_replay(&mut self, _look: bool) -> bool {
         false
     }
 
@@ -307,6 +310,20 @@ pub fn serve<E: Engine>(
             ticked = Instant::now();
             engine.tick().into_iter().for_each(&mut say);
             replay.look(&mut engine).into_iter().for_each(&mut say);
+            // Instant replay that began before the monitor was up. Not in a
+            // game: one that changes the screen's size back and forth would
+            // lose its last minutes each time.
+            if !followed
+                && recording.is_none()
+                && replay.keeping.is_some()
+                && replay.saving.is_none()
+                && engine.screen_outgrew_the_replay(false)
+            {
+                replay
+                    .drop(&mut engine, OUTGROWN)
+                    .into_iter()
+                    .for_each(&mut say);
+            }
         }
         let Some(line) = line else {
             continue;
@@ -326,9 +343,9 @@ pub fn serve<E: Engine>(
                 // A match is worth more than the minutes before it: it is
                 // not recorded at a size the screen no longer has. The app
                 // asks for instant replay again by itself.
-                if replay.keeping.is_some() && engine.screen_outgrew_the_replay() {
+                if replay.keeping.is_some() && engine.screen_outgrew_the_replay(true) {
                     replay
-                        .drop(&mut engine, "the screen has another size now")
+                        .drop(&mut engine, OUTGROWN)
                         .into_iter()
                         .for_each(&mut say);
                 }
@@ -707,7 +724,7 @@ mod tests {
     }
 
     impl Engine for FakeEngine {
-        fn screen_outgrew_the_replay(&mut self) -> bool {
+        fn screen_outgrew_the_replay(&mut self, _look: bool) -> bool {
             self.outgrown
         }
 
@@ -1174,7 +1191,7 @@ mod tests {
 
             let said = served(engine, &[keep(300, None), start("a.mp4")]);
 
-            let dropped = ended("the screen has another size now");
+            let dropped = ended(OUTGROWN);
             assert_eq!(said.contains(&dropped), outgrown);
             let asked = asked.borrow();
             let place = |what: &str| asked.iter().position(|asked| asked == what);
@@ -1184,6 +1201,34 @@ mod tests {
             };
             assert_eq!(asked[1], first, "{asked:?}");
             assert!(place("start a.mp4 in 0 ways").is_some());
+        }
+    }
+
+    #[test]
+    fn instant_replay_of_an_outgrown_size_ends_by_itself_only_outside_a_game() {
+        for in_a_game in [false, true] {
+            let engine = FakeEngine {
+                outgrown: true,
+                ..FakeEngine::default()
+            };
+            let mut commands = vec![keep(300, None)];
+            if in_a_game {
+                commands.insert(
+                    0,
+                    Command::Follow {
+                        game: Some(FollowedGame {
+                            process: "game.exe".into(),
+                            sure: true,
+                        }),
+                    },
+                );
+            }
+            let mut script = Script::of(&commands);
+            script.0.push_back(Next::Quiet);
+
+            let said = served_script(engine, script);
+
+            assert_eq!(said.contains(&ended(OUTGROWN)), !in_a_game, "{said:?}");
         }
     }
 

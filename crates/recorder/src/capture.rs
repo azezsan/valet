@@ -793,8 +793,10 @@ impl Engine for Obs {
         self.picture.tick()
     }
 
-    fn screen_outgrew_the_replay(&mut self) -> bool {
-        self.follow_the_screen(true);
+    fn screen_outgrew_the_replay(&mut self, look: bool) -> bool {
+        if look {
+            self.follow_the_screen(true);
+        }
         let main = self.main.aimed();
         (main.width, main.height) != self.screen
     }

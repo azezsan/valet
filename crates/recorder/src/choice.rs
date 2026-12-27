@@ -900,6 +900,8 @@ impl Screen {
     ) -> ScreenMethod {
         if !self.shown {
             self.shown = true;
+            // Black when it was hidden says nothing of what it shows now.
+            self.black = false;
             self.watch = Watch::after(now, FIRST_CHECK);
         }
         if comparing {
@@ -1422,6 +1424,24 @@ mod tests {
         pc.duplication_black = false;
         pc.graphics_capture_black = false;
         pc.run_until(240.0);
+        assert_eq!(pc.black, [true, false]);
+    }
+
+    #[test]
+    fn a_screen_shown_again_is_not_black_until_it_was_looked_at() {
+        let mut pc = Pc::new(true);
+        pc.front = Some(browser());
+        pc.duplication_black = true;
+        pc.graphics_capture_black = true;
+        pc.run_until(60.0);
+        pc.front = Some(game_window(100));
+        pc.run_until(90.0);
+        assert_eq!(pc.black, [true, false], "the game has the picture");
+
+        pc.duplication_black = false;
+        pc.graphics_capture_black = false;
+        pc.front = Some(browser());
+        pc.run_until(150.0);
         assert_eq!(pc.black, [true, false]);
     }
 
