@@ -29,6 +29,9 @@ pub enum Notice {
     /// The recorder process is not running, so nothing can be recorded.
     /// `why` is a sentence.
     RecorderDown { why: String },
+    /// The recording is black: the screen gives no picture either way it is
+    /// captured.
+    BlackPicture,
     /// The graphics driver is older than the recorder's encoder needs.
     DriverTooOld,
     /// Windows refused the recorder a sound device.
@@ -62,6 +65,11 @@ impl Notice {
         match self {
             Self::RecorderDown { why } => {
                 format!("Nothing can be recorded right now. {why}")
+            }
+            Self::BlackPicture => {
+                "The recording is black: Windows gives no picture of the screen. \
+                                   Restarting Valet may fix it."
+                    .into()
             }
             Self::DriverTooOld => {
                 "The graphics driver is too old for the recorder. Update it to record with the \
@@ -289,6 +297,7 @@ mod tests {
         // The reference's order, between this app's own first and last.
         let in_order = [
             Notice::RecorderDown { why: why() },
+            Notice::BlackPicture,
             Notice::DriverTooOld,
             Notice::SoundDeviceRefused,
             Notice::FallingBehind,
@@ -322,6 +331,7 @@ mod tests {
     fn every_notice_is_a_sentence_of_its_own() {
         let texts: BTreeSet<String> = [
             Notice::RecorderDown { why: why() },
+            Notice::BlackPicture,
             Notice::DriverTooOld,
             Notice::SoundDeviceRefused,
             Notice::FallingBehind,

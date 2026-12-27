@@ -221,6 +221,25 @@ pub fn main_screen() -> Option<crate::quality::Screen> {
     imp::main_screen()
 }
 
+/// The main screen as a capture needs it: which one it is and its size.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MainDisplay {
+    /// Windows's name for it, such as `\\.\DISPLAY1`. The same monitor may
+    /// get another one after it was off.
+    pub name: String,
+    /// Windows's handle for it, which changes with the monitor.
+    pub handle: u64,
+    /// In real pixels.
+    pub width: u32,
+    pub height: u32,
+}
+
+/// The main screen just now. `None` when Windows does not say. While no
+/// monitor is up Windows has a stand-in, usually of 640×480.
+pub fn main_display() -> Option<MainDisplay> {
+    imp::main_display()
+}
+
 /// The graphics drivers installed and their versions, as one text. It
 /// changes when a driver is updated. Empty when it cannot be read.
 pub fn graphics_drivers() -> String {

@@ -14,6 +14,8 @@
 //!   a black picture.
 //! - `encoder` holds the rules for setting up a video encoder. Which one is
 //!   tried, and in what order, is the app's plan.
+//! - `main_screen` holds the rules for following the main screen when it
+//!   is another one, or another size, than when the process started.
 //! - `obs_runtime` pins the OBS build that ships with the app.
 //! - `sound` holds the rules for recording sound: which capture feeds
 //!   which sound row and track, and what stands in for one that fails.
@@ -38,6 +40,7 @@ pub mod capture;
 mod capture_sound;
 pub mod choice;
 pub mod encoder;
+pub mod main_screen;
 pub mod obs_runtime;
 // Instant replay on disk (#82).
 pub mod ring;
@@ -106,6 +109,13 @@ pub trait Engine {
     /// the game the Game row is for. Levels and mutes apply at once. An
     /// engine that records no sound has nothing to do.
     fn sound(&mut self, _sound: SoundSettings, _game: Option<String>) {}
+
+    /// Whether the screen now has another size than the picture instant
+    /// replay is encoding, which a recording would share. Asked right
+    /// before a recording starts beside it.
+    fn screen_outgrew_the_replay(&mut self) -> bool {
+        false
+    }
 
     // Recovery (#84).
     /// Builds the capture again: lets go of every encoder and file writer,
@@ -313,6 +323,15 @@ pub fn serve<E: Engine>(
                 // Before the file begins. With no game followed the devices
                 // are only being opened now, which takes them a moment.
                 listen(&mut engine, &mut listening, true);
+                // A match is worth more than the minutes before it: it is
+                // not recorded at a size the screen no longer has. The app
+                // asks for instant replay again by itself.
+                if replay.keeping.is_some() && engine.screen_outgrew_the_replay() {
+                    replay
+                        .drop(&mut engine, "the screen has another size now")
+                        .into_iter()
+                        .for_each(&mut say);
+                }
                 let outcome = engine.start(&file, &video);
                 for (encoder, reason) in engine.failed_encoders() {
                     say(Event::EncoderFailed { encoder, reason });
@@ -683,9 +702,15 @@ mod tests {
         /// Why its ring file cannot be used, until asked (#82).
         ring_failed: Option<String>,
         seal_fails: bool,
+        /// The screen has another size than what instant replay encodes.
+        outgrown: bool,
     }
 
     impl Engine for FakeEngine {
+        fn screen_outgrew_the_replay(&mut self) -> bool {
+            self.outgrown
+        }
+
         fn kind(&self) -> EngineKind {
             EngineKind::Obs
         }
@@ -1136,6 +1161,30 @@ mod tests {
 
         assert_eq!(events[1], named);
         assert!(matches!(events[2], Event::StartFailed { .. }), "{events:?}");
+    }
+
+    #[test]
+    fn a_recording_does_not_share_an_encode_of_a_size_the_screen_no_longer_has() {
+        for outgrown in [false, true] {
+            let engine = FakeEngine {
+                outgrown,
+                ..FakeEngine::default()
+            };
+            let asked = Rc::clone(&engine.asked);
+
+            let said = served(engine, &[keep(300, None), start("a.mp4")]);
+
+            let dropped = ended("the screen has another size now");
+            assert_eq!(said.contains(&dropped), outgrown);
+            let asked = asked.borrow();
+            let place = |what: &str| asked.iter().position(|asked| asked == what);
+            let first = match outgrown {
+                true => "drop",
+                false => "start a.mp4 in 0 ways",
+            };
+            assert_eq!(asked[1], first, "{asked:?}");
+            assert!(place("start a.mp4 in 0 ways").is_some());
+        }
     }
 
     #[test]

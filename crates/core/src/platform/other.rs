@@ -149,6 +149,10 @@ pub fn main_screen() -> Option<crate::quality::Screen> {
     None
 }
 
+pub fn main_display() -> Option<super::MainDisplay> {
+    None
+}
+
 pub fn graphics_drivers() -> String {
     String::new()
 }

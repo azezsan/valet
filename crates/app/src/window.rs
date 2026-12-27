@@ -505,7 +505,9 @@ impl MainWindow {
     fn banners(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let notice = self.notice.read(cx).as_ref().map(|notice| {
             let tone = match notice {
-                Notice::RecorderDown { .. } | Notice::EncoderFailed { .. } => Tone::Problem,
+                Notice::RecorderDown { .. }
+                | Notice::BlackPicture
+                | Notice::EncoderFailed { .. } => Tone::Problem,
                 Notice::OtherRecorder { .. } | Notice::InstantReplayInMemory => Tone::Note,
                 _ => Tone::Warning,
             };

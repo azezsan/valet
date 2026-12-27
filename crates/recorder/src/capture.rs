@@ -76,6 +76,7 @@ use crate::choice::{
     has_wrapper, reason, window_id,
 };
 use crate::encoder::{self, Value};
+use crate::main_screen::{Follow, MainDisplay};
 use crate::{Engine, Started, screenshot};
 
 // Instant replay on disk (#82).
@@ -102,11 +103,17 @@ const FRAME_WITHIN: Duration = Duration::from_millis(500);
 /// After this many looks in a row with no frame, looking stops: each one
 /// holds up the commands for [`FRAME_WITHIN`].
 const LOOKS_WITHOUT_A_FRAME: u8 = 3;
+/// The time from one look at which screen is the main one to the next.
+const SCREEN_LOOKED_AT_EVERY: Duration = Duration::from_secs(1);
 
 pub struct Obs {
     context: ObsContext,
-    /// The main screen's size, which the scene is drawn at.
+    /// The size the scene is drawn at: the main screen's, as it was when
+    /// nothing was encoded last.
     screen: (u32, u32),
+    /// The main screen the capture is aimed at, and when it was looked for.
+    main: Follow,
+    main_looked_at: Instant,
     /// The size and frame rate OBS is set to encode: (width, height, frames
     /// a second).
     encoded: (u32, u32, u32),
@@ -195,9 +202,8 @@ impl Obs {
         for answer in platform::keep_up_beside_a_game() {
             log::info!("{answer}");
         }
-        // The builder starts from the main screen's size in real pixels.
-        let native = ObsVideoInfoBuilder::new().build();
-        let size = (native.get_base_width(), native.get_base_height());
+        let main = platform::main_display().ok_or("Windows reports no screen")?;
+        let size = (main.width, main.height);
         let encoded = (size.0, size.1, STARTING_FRAMES_PER_SECOND);
         let settings_folder = std::env::temp_dir().join("recorder-process-obs");
         let startup = StartupInfo::new()
@@ -209,7 +215,7 @@ impl Obs {
                 0,
                 false,
             ))
-            .set_video_info(video_info(encoded, None));
+            .set_video_info(video_info(size, encoded, None));
         let mut context = startup.start().map_err(explain("OBS did not start"))?;
 
         raise_graphics_device(&context);
@@ -217,7 +223,7 @@ impl Obs {
         let mut scene = context
             .scene("recording", Some(0))
             .map_err(explain("no scene"))?;
-        let mut picture = Picture::new(&context, &mut scene)?;
+        let mut picture = Picture::new(&context, &mut scene, &main)?;
         // The sound captures come once there is something to listen for,
         // and follow the sound rows once the app has sent them.
         let sound = SoundSources::new(&context);
@@ -228,6 +234,8 @@ impl Obs {
         Ok(Self {
             context,
             screen: size,
+            main: Follow::new(main),
+            main_looked_at: Instant::now(),
             encoded,
             hdr: false,
             scene,
@@ -490,6 +498,41 @@ impl Obs {
 
 // HDR recordings (#88).
 impl Obs {
+    /// Looks at which screen is the main one now. Another one is captured
+    /// from now on; and while nothing is encoded, the scene takes its size.
+    /// `at_once` does not wait for a second look.
+    fn follow_the_screen(&mut self, at_once: bool) {
+        self.main_looked_at = Instant::now();
+        let seen = platform::main_display();
+        let changed = match at_once {
+            true => self.main.look_now(seen),
+            false => self.main.look(seen),
+        };
+        let main = self.main.aimed();
+        let size = (main.width, main.height);
+        if changed {
+            log::info!(
+                "the main screen is {} ({}×{}) now",
+                main.name,
+                main.width,
+                main.height
+            );
+            self.picture.aim_at_screen(main);
+        }
+        // OBS refuses to change its video under an output.
+        if size == self.screen || self.recording.is_some() || self.replay.is_some() {
+            return;
+        }
+        let before = std::mem::replace(&mut self.screen, size);
+        // The next attempt sets the size it records at.
+        if let Err(e) = self.set_video((size.0, size.1, self.encoded.2), self.hdr) {
+            log::warn!("the scene could not take the screen's size: {e}");
+            self.screen = before;
+            return;
+        }
+        log::info!("the scene is {}×{} now", size.0, size.1);
+    }
+
     /// Sets OBS's video up for this size and frame rate, as HDR10 or as a
     /// normal picture. Only while nothing records: OBS refuses otherwise.
     fn set_video(&mut self, encoded: (u32, u32, u32), hdr: bool) -> Result<(), ObsError> {
@@ -500,7 +543,8 @@ impl Obs {
             platform::main_screen_hdr()
                 .map_or(platform::SDR_WHITE_NITS, |screen| screen.sdr_white_nits)
         });
-        self.context.reset_video(video_info(encoded, white))?;
+        self.context
+            .reset_video(video_info(self.screen, encoded, white))?;
         self.encoded = encoded;
         self.hdr = hdr;
         // The bindings set the levels only when OBS starts.
@@ -517,6 +561,7 @@ impl Obs {
             })?;
         }
         self.picture.video_changed(hdr);
+        self.picture.fit();
         Ok(())
     }
 }
@@ -585,6 +630,7 @@ impl Engine for Obs {
                 hdr: self.hdr,
             });
         }
+        self.follow_the_screen(true);
         let capabilities = self
             .context
             .capabilities()
@@ -741,7 +787,16 @@ impl Engine for Obs {
 
     fn tick(&mut self) -> Vec<Event> {
         self.sound.tick(&self.context, &mut self.scene);
-        self.picture.tick().into_iter().collect()
+        if self.main_looked_at.elapsed() >= SCREEN_LOOKED_AT_EVERY {
+            self.follow_the_screen(false);
+        }
+        self.picture.tick()
+    }
+
+    fn screen_outgrew_the_replay(&mut self) -> bool {
+        self.follow_the_screen(true);
+        let main = self.main.aimed();
+        (main.width, main.height) != self.screen
     }
 
     fn listen(&mut self, listening: bool) {
@@ -776,6 +831,7 @@ impl Engine for Obs {
             self.replay = Some(Keeping { index, clip: None });
             return Ok(());
         }
+        self.follow_the_screen(true);
         let capabilities = self
             .context
             .capabilities()
@@ -980,8 +1036,12 @@ struct Game {
 }
 
 impl Picture {
-    fn new(context: &ObsContext, scene: &mut ObsSceneRef) -> Result<Self, String> {
-        let screen = screen(context, scene)?;
+    fn new(
+        context: &ObsContext,
+        scene: &mut ObsSceneRef,
+        main: &MainDisplay,
+    ) -> Result<Self, String> {
+        let screen = screen(context, scene, main)?;
         // Added after the screen, so it is drawn over it.
         let game = game_capture(context, scene)
             .inspect_err(|e| {
@@ -1006,6 +1066,35 @@ impl Picture {
             look: None,
             weighed: None,
         })
+    }
+
+    /// Captures the screen `main` from now on.
+    fn aim_at_screen(&mut self, main: &MainDisplay) {
+        let aimed = self
+            .screen
+            .inner_source_mut()
+            .create_updater()
+            .and_then(|updater| updater.set_monitor_id_raw(main.name.as_str()).update());
+        if let Err(e) = aimed {
+            log::warn!("the screen capture could not be aimed: {e}");
+        }
+        self.chooser.screen_changed(self.began.elapsed());
+    }
+
+    /// Has every capture fill the scene, whole and in its own shape. The
+    /// bounds are the scene's size at this moment, so this is done again
+    /// whenever that changes.
+    fn fit(&self) {
+        let fitted = [
+            Some(self.screen.fit_source_to_screen()),
+            self.game
+                .as_ref()
+                .map(|game| game.item.fit_source_to_screen()),
+            self.app.as_ref().map(|app| app.item.fit_source_to_screen()),
+        ];
+        for e in fitted.into_iter().flatten().filter_map(Result::err) {
+            log::warn!("a capture could not be fitted to the scene: {e}");
+        }
     }
 
     // HDR recordings (#88).
@@ -1039,7 +1128,7 @@ impl Picture {
     }
 
     /// Tells the chooser what there is to see and does what it asks.
-    fn tick(&mut self) -> Option<Event> {
+    fn tick(&mut self) -> Vec<Event> {
         let seen = Seen {
             front: self.front(),
             hooked: self.game.as_ref().is_some_and(Game::has_the_game),
@@ -1056,14 +1145,16 @@ impl Picture {
         if wanted.look {
             self.look = self.looker.look();
         }
-        wanted.news.map(|news| {
+        let black = wanted.black.map(|black| Event::BlackPicture { black });
+        let news = wanted.news.map(|news| {
             log::info!("capturing the {:?}: {}", news.capture, news.why);
             Event::Capture {
                 capture: news.capture,
                 reason: reason(news.why, wanted.app.as_ref()),
                 gave_up: matches!(news.why, crate::choice::Why::GaveUp(_)),
             }
-        })
+        });
+        news.into_iter().chain(black).collect()
     }
 
     /// The window in front, as the chooser wants it described.
@@ -1562,16 +1653,18 @@ unsafe extern "C" fn frame(slot: *mut c_void, frame: *mut sys::video_data) {
     }
 }
 
-/// The main screen drawn at its own size and encoded at `width`×`height`,
+/// A scene of the size `base`, the main screen's, encoded at `width`×`height`,
 /// `frames_per_second` times a second. With `hdr_white`, as HDR10: ten
 /// bits, BT.2020 colours and the PQ curve, with normal white at that many
 /// nits. Without, as the normal picture OBS makes by default.
 fn video_info(
+    base: (u32, u32),
     (width, height, frames_per_second): (u32, u32, u32),
     hdr_white: Option<u32>,
 ) -> libobs_wrapper::data::video::ObsVideoInfo {
-    // The builder starts from the main screen's size in real pixels.
     let builder = ObsVideoInfoBuilder::new()
+        .base_width(base.0)
+        .base_height(base.1)
         .fps_num(frames_per_second)
         .fps_den(1)
         .output_width(width)
@@ -1604,26 +1697,25 @@ fn video_info(
 fn screen(
     context: &ObsContext,
     scene: &mut ObsSceneRef,
+    main: &MainDisplay,
 ) -> Result<ObsSceneItemRef<MonitorCaptureSource>, String> {
-    let screens =
-        MonitorCaptureSourceBuilder::get_monitors().map_err(explain("could not list screens"))?;
-    let main = screens
-        .iter()
-        .find(|screen| screen.is_primary)
-        .or(screens.first())
-        .ok_or("Windows reports no screen")?;
     log::info!(
         "recording the screen {} ({}×{})",
-        main.friendly_name,
+        main.name,
         main.width,
         main.height
     );
-    context
+    let item = context
         .source_builder::<MonitorCaptureSourceBuilder, _>("Screen")
         .map_err(explain("no screen capture"))?
-        .set_monitor(main)
+        .set_monitor_id_raw(main.name.as_str())
         .add_to_scene(scene)
-        .map_err(explain("the screen capture did not start"))
+        .map_err(explain("the screen capture did not start"))?;
+    // A screen that changes its size while something is encoded is scaled
+    // into the scene. Without bounds it would be cut off.
+    item.fit_source_to_screen()
+        .map_err(explain("the screen capture could not be fitted"))?;
+    Ok(item)
 }
 
 /// Turns an error of the bindings into a sentence for the app.

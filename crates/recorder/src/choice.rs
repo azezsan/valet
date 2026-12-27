@@ -196,6 +196,9 @@ pub struct Wanted {
     /// The app capture, aimed at this window of a chosen app. With `screen`
     /// it has no picture and the screen stands in for it.
     pub app: Option<AppWindow>,
+    /// Set when the screen turned out black by both methods, and when that
+    /// ended.
+    pub black: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -409,6 +412,8 @@ struct Screen {
     /// Changes of method since the screen last had a picture. After two it
     /// is back on the method it began with and stays: the screen is black.
     switches: u8,
+    /// Black by either method.
+    black: bool,
 }
 
 /// The chosen apps, and how recording them stands.
@@ -440,6 +445,7 @@ pub struct Chooser {
     screen: Screen,
     asked: Option<Subject>,
     told: Option<News>,
+    told_black: bool,
 }
 
 impl Default for Chooser {
@@ -463,10 +469,33 @@ impl Chooser {
                 shown: false,
                 watch: Watch::after(Duration::ZERO, FIRST_CHECK),
                 switches: 0,
+                black: false,
             },
             asked: None,
             told: None,
+            told_black: false,
         }
+    }
+
+    /// The screen capture was aimed at another screen. What was learnt of
+    /// the old one's picture does not hold for it.
+    pub fn screen_changed(&mut self, now: Duration) {
+        self.screen.method = ScreenMethod::FIRST;
+        self.screen.switches = 0;
+        self.screen.watch = Watch::after(now, FIRST_CHECK);
+        if self.asked == Some(Subject::Screen) {
+            self.asked = None;
+        }
+    }
+
+    /// Whether the picture is a black screen, when that is news. A screen
+    /// that is not captured is not what is black.
+    fn black_news(&mut self) -> Option<bool> {
+        let black = self.screen.shown && self.screen.black;
+        (black != self.told_black).then(|| {
+            self.told_black = black;
+            black
+        })
     }
 
     /// The game to capture from now on. What is known about its processes
@@ -595,6 +624,7 @@ impl Chooser {
                 news
             }),
             app: None,
+            black: self.black_news(),
         }
     }
 
@@ -684,6 +714,7 @@ impl Chooser {
                     self.told = Some(*news);
                 }),
             app: window.cloned(),
+            black: self.black_news(),
         }
     }
 
@@ -875,13 +906,17 @@ impl Screen {
             return self.method;
         }
         match look.and_then(|look| self.watch.saw(now, look)) {
-            Some(Look::Lit) => self.switches = 0,
+            Some(Look::Lit) => {
+                self.switches = 0;
+                self.black = false;
+            }
             Some(Look::Black) if self.switches < 2 => {
                 self.switches += 1;
                 self.method = self.method.other();
                 self.watch = Watch::after(now, FIRST_CHECK);
             }
-            _ => {}
+            Some(Look::Black) => self.black = true,
+            None => {}
         }
         *ask = self.watch.due(now);
         self.method
@@ -948,6 +983,7 @@ mod tests {
         wanted: Option<Wanted>,
         news: Vec<(Capture, Why)>,
         screen_changes: u32,
+        black: Vec<bool>,
     }
 
     impl Pc {
@@ -973,6 +1009,7 @@ mod tests {
                 wanted: None,
                 news: Vec::new(),
                 screen_changes: 0,
+                black: Vec::new(),
             }
         }
 
@@ -1035,6 +1072,7 @@ mod tests {
             if let Some(news) = wanted.news {
                 self.news.push((news.capture, news.why));
             }
+            self.black.extend(wanted.black);
             let method = |wanted: &Wanted| wanted.screen;
             if let Some(before) = &self.wanted
                 && let (Some(a), Some(b)) = (method(before), method(&wanted))
@@ -1367,6 +1405,46 @@ mod tests {
         pc.duplication_black = true;
         pc.run_until(400.0);
         assert_eq!(pc.screen_changes, 4);
+    }
+
+    #[test]
+    fn a_screen_black_either_way_is_told_once_and_so_is_its_end() {
+        let mut pc = Pc::new(true);
+        pc.front = Some(browser());
+        pc.duplication_black = true;
+        pc.run_until(60.0);
+        assert!(pc.black.is_empty(), "the other method has a picture");
+
+        pc.graphics_capture_black = true;
+        pc.run_until(180.0);
+        assert_eq!(pc.black, [true]);
+
+        pc.duplication_black = false;
+        pc.graphics_capture_black = false;
+        pc.run_until(240.0);
+        assert_eq!(pc.black, [true, false]);
+    }
+
+    #[test]
+    fn another_screen_is_tried_with_both_methods_afresh() {
+        let mut pc = Pc::new(true);
+        pc.front = Some(browser());
+        pc.duplication_black = true;
+        pc.graphics_capture_black = true;
+        pc.run_until(60.0);
+        let changes = pc.screen_changes;
+
+        pc.chooser.screen_changed(pc.now);
+        // This one has a picture by the second method only.
+        pc.graphics_capture_black = false;
+        pc.run_until(120.0);
+
+        assert_eq!(pc.screen_changes, changes + 1);
+        assert_eq!(
+            pc.wanted.as_ref().unwrap().screen,
+            Some(ScreenMethod::GraphicsCapture)
+        );
+        assert_eq!(pc.black, [true, false]);
     }
 
     #[test]

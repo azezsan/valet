@@ -220,6 +220,11 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         gave_up: bool,
     },
+    /// The screen's picture is black by either way of capturing it, or is
+    /// not any more. Sent when that changes, recording or not.
+    BlackPicture {
+        black: bool,
+    },
 
     // Recovery (#84).
     /// The capture was built again and the next start gets new encoders.

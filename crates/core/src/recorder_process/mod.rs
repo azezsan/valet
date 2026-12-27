@@ -266,6 +266,9 @@ impl RecorderProcess {
                 })) => {
                     log::info!("the recorder process captures the {capture:?}: {reason}");
                 }
+                Some(Notice::Event(Event::BlackPicture { black })) => {
+                    log::info!("the screen's picture is black: {black}");
+                }
                 // An answer to a question asked before this exchange began.
                 Some(Notice::Event(Event::Progress { .. } | Event::Rebuilt)) => {}
                 // Recording lighter (#85): comes with such a progress.
