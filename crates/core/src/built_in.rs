@@ -459,6 +459,8 @@ pub struct BuiltInRecorder<L: ProcessLink, P: Pc> {
     /// Why the recorder process gave the game capture up for the game in
     /// front, while it records the screen for that reason.
     capture_trouble: Option<String>,
+    /// The recorder process says the screen's picture is black.
+    black_picture: bool,
     /// The apps to record instead of the full screen. Each recorder
     /// process is told when it is ready, as it is told the game.
     apps: Vec<String>,
@@ -596,6 +598,7 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
             start_trouble: None,
             on_processor: false,
             capture_trouble: None,
+            black_picture: false,
             apps: Vec::new(),
             capture_notice: None,
             paused: false,
@@ -873,6 +876,14 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
                 why: "The recorder found no video encoder on this PC.".into(),
             }),
             _ => {}
+        }
+        // A screen that is off is black too, and no trouble while nothing
+        // is recorded.
+        if self.black_picture
+            && (matches!(self.recording, Recording::Running { .. })
+                || matches!(self.replay, Replay::Keeping { .. }))
+        {
+            holding.push(Notice::BlackPicture);
         }
         if self.error_until.is_some() {
             holding.push(Notice::EncoderFailed {
@@ -1326,6 +1337,7 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
         self.rebuild_at = None;
         // A new process tries the game capture afresh.
         self.capture_trouble = None;
+        self.black_picture = false;
         self.remove_scrap();
         self.process = Process::Down {
             start_at: self.now + wait,
@@ -1457,6 +1469,13 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
                     self.capture_notice = None;
                 }
                 self.capture_trouble = gave_up.then(|| reason.trim_end_matches('.').to_string());
+            }
+            Notice::Event(Event::BlackPicture { black }) => {
+                match black {
+                    true => log::warn!("the screen's picture is black"),
+                    false => log::info!("the screen has a picture again"),
+                }
+                self.black_picture = black;
             }
             Notice::Event(Event::Stopped { .. } | Event::StopFailed { .. }) => {
                 if let Recording::Ended { stopping, .. } = &mut self.recording {
@@ -3681,6 +3700,27 @@ mod tests {
         let away = capture("no game is followed", false);
         f.wire.borrow_mut().notices.push_back(away);
         f.run(1);
+        assert!(notices(&f).is_empty());
+    }
+
+    #[test]
+    fn a_black_recording_is_a_notice_and_a_black_screen_with_none_is_not() {
+        let mut f = Fixture::new();
+        f.run(1);
+        let say = |f: &Fixture, black| {
+            let event = Notice::Event(Event::BlackPicture { black });
+            f.wire.borrow_mut().notices.push_back(event);
+        };
+
+        say(&f, true);
+        f.run(1);
+        assert!(notices(&f).is_empty(), "the monitor may just be off");
+
+        f.record();
+        assert_eq!(notices(&f), [notices::Notice::BlackPicture.text()]);
+
+        say(&f, false);
+        f.run_recording(1);
         assert!(notices(&f).is_empty());
     }
 

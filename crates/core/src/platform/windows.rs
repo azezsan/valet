@@ -963,6 +963,49 @@ pub fn main_screen() -> Option<crate::quality::Screen> {
     })
 }
 
+pub fn main_display() -> Option<super::MainDisplay> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFOEXW, MonitorFromPoint,
+    };
+
+    // SAFETY: takes a point by value. The main screen holds the origin.
+    let handle = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+    // SAFETY: `info` is a MONITORINFOEXW and its size says so, which is how
+    // the API knows it may write the longer struct. The pointer is to the
+    // whole of it.
+    let read = unsafe { GetMonitorInfoW(handle, (&raw mut info).cast()) };
+    if !read.as_bool() {
+        return None;
+    }
+    let mut mode = DEVMODEW {
+        dmSize: size_of::<DEVMODEW>() as u16,
+        ..Default::default()
+    };
+    // SAFETY: the name is the null-terminated one Windows wrote just now,
+    // and `mode` is a DEVMODEW with its size set.
+    let read = unsafe {
+        EnumDisplaySettingsW(
+            PCWSTR(info.szDevice.as_ptr()),
+            ENUM_CURRENT_SETTINGS,
+            &mut mode,
+        )
+    };
+    if !read.as_bool() || mode.dmPelsWidth == 0 || mode.dmPelsHeight == 0 {
+        return None;
+    }
+    let length = info.szDevice.iter().position(|unit| *unit == 0);
+    let name = &info.szDevice[..length.unwrap_or(info.szDevice.len())];
+    Some(super::MainDisplay {
+        name: String::from_utf16_lossy(name),
+        handle: handle.0 as u64,
+        width: mode.dmPelsWidth,
+        height: mode.dmPelsHeight,
+    })
+}
+
 /// Where Windows keeps one key per display adapter.
 const DISPLAY_ADAPTERS_KEY: &str =
     r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
