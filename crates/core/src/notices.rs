@@ -355,7 +355,7 @@ mod tests {
         .map(Notice::text)
         .collect();
 
-        assert_eq!(texts.len(), 13);
+        assert_eq!(texts.len(), 14);
         assert!(texts.iter().all(|text| text.ends_with('.')));
         assert_eq!(
             Notice::EncoderFailed { why: why() }.text(),
